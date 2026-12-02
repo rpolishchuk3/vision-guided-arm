@@ -39,10 +39,11 @@ class JointControlApp:
         ttk.Button(bar, text='Serial log', command=self.show_log).pack(side='left', padx=8)
         ttk.Checkbutton(bar, text='Live sliders', variable=self.live).pack(side='right')
         self.refresh_ports()
-        self.body = ttk.Frame(outer)
+        panels = self.joint_panel_parent(outer)
+        self.body = ttk.Frame(panels)
         self.body.pack(fill='both', expand=True, pady=14)
         ttk.Label(self.body, text='Connect to load joint settings. No joint is automatically enabled.').pack(anchor='w')
-        self.extra_panel = ttk.Frame(outer)
+        self.extra_panel = ttk.Frame(panels)
         self.extra_panel.pack(fill='x')
         self.bottom = ttk.Frame(outer)
         self.bottom.pack(fill='x')
@@ -51,9 +52,13 @@ class JointControlApp:
         self.stop = ttk.Button(self.bottom, text='Disable all PWM', style='Danger.TButton',
                                command=lambda: self.control(hold=False), state='disabled')
         self.stop.pack(side='left', padx=8)
-        ttk.Label(outer, textvariable=self.status, wraplength=850).pack(anchor='w', pady=(12, 0))
+        self.status_label = ttk.Label(outer, textvariable=self.status, wraplength=850)
+        self.status_label.pack(anchor='w', pady=(12, 0))
         root.protocol('WM_DELETE_WINDOW', self.close)
         root.after(20, self.poll)
+
+    def joint_panel_parent(self, parent):
+        return parent
 
     @property
     def ready(self):

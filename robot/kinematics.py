@@ -183,6 +183,26 @@ class ArmKinematics:
         return sorted(solutions.values(), key=lambda s: sum((q - p)**2 for q, p in
                                                             zip(self.pwm_to_angles(s.pwm), preferred)))
 
+    def plan_move(self, x, y, z, pitch_deg, roll_deg=None, *, start_pwm=None):
+        """Choose an IK branch that clears the table, including the path when a start is supplied."""
+        current = None
+        if start_pwm is not None:
+            start_pwm = tuple(start_pwm)
+            current = self.pwm_to_angles(start_pwm)
+        candidates = self.inverse_kinematics(x, y, z, pitch_deg, roll_deg, current=current)
+        blocked = []
+        for candidate in candidates:
+            try:
+                if start_pwm is None:
+                    self.check_table(self.forward_pwm(candidate.pwm))
+                else:
+                    self.validate_path(start_pwm, candidate.pwm)
+            except ValueError as exc:
+                blocked.append(str(exc))
+            else:
+                return candidate
+        raise ValueError('No solution passed the table check. ' + blocked[0])
+
     def check_table(self, pose):
         for name in ('S2', 'S3', 'S4', 'TCP'):
             if pose.joints[name][2] < geom.TABLE_CLEARANCE_MM:

@@ -21,11 +21,13 @@ class BoardTracker:
         self.frame_size = None
         self.gripper_tag = None         # gripper tag corners in the latest frame, or None
         self.last_update_time = None
+        self.valid_in_frame = False     # the latest frame supplied an accepted board fit
         self.status = "Board not found yet"
 
     def update(self, frame):
         """Process one frame. Returns all tags found in it."""
 
+        self.valid_in_frame = False
         tags = detect_tags(self.detector, frame)
         self.frame_size = (frame.shape[1], frame.shape[0])
 
@@ -40,7 +42,7 @@ class BoardTracker:
             return tags
 
         homography, error, used_ids = result
-        if error > cfg.MAX_REPROJECTION_PX:
+        if not math.isfinite(error) or error > cfg.MAX_REPROJECTION_PX:
             self.status = "Rejected fit (error {:.1f} px), {}".format(error, self.holding_message(len(board_tags)))
             return tags
 
@@ -49,6 +51,7 @@ class BoardTracker:
         self.homography = homography
         self.board_tags = board_tags
         self.last_update_time = time.time()
+        self.valid_in_frame = True
 
         used_ids.sort()
         id_text = ""

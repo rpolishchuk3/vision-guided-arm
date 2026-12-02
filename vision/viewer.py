@@ -24,8 +24,9 @@ from vision.markers import BOARD_TAG_IDS, board_tags_only, create_detector, dete
 from vision.tracker import BoardTracker
 
 
-# Large images are shrunk to this size for display only
-DISPLAY_MAX_PX = 1000
+# Enlarge the preview while limiting the longest side of large images
+DISPLAY_SCALE = 2.5
+DISPLAY_MAX_PX = 2500
 
 # Drawing colours (OpenCV uses blue, green, red)
 GREEN = (0, 255, 0)
@@ -66,31 +67,39 @@ class FrameSource:
 
 
 def display_scale(frame):
-    # Shrink big images (phone photos) so they fit on screen
     largest = max(frame.shape[0], frame.shape[1])
-    if largest <= DISPLAY_MAX_PX:
-        return 1.0
-    return DISPLAY_MAX_PX / largest
+    return min(DISPLAY_SCALE, DISPLAY_MAX_PX / largest)
 
 
-def show(window, image, scale):
+def show(window, image, scale, labels, status_lines):
     if scale != 1.0:
         image = cv2.resize(image, None, fx=scale, fy=scale)
+
+    # Render text in display pixels so it keeps its size at any preview scale.
+    for text, (x, y), font_scale, color in labels:
+        position = (round(x * scale), round(y * scale))
+        cv2.putText(image, text, position, cv2.FONT_HERSHEY_SIMPLEX, font_scale, color, 2)
+
+    for index, line in enumerate(status_lines):
+        cv2.putText(image, line, (15, 35 + 32 * index), cv2.FONT_HERSHEY_SIMPLEX, 0.7, YELLOW, 2)
+
     cv2.imshow(window, image)
 
 
 def draw_tags(image, tags):
+    labels = []
     for tag_id in tags:
         corners = tags[tag_id].astype(np.int32)
         cv2.polylines(image, [corners], True, GREEN, 2)
 
         # Label at the tag's first corner
-        cv2.putText(image, "id " + str(tag_id), (int(corners[0][0]), int(corners[0][1]) - 8),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, GREEN, 2)
+        x, y = (int(value) for value in corners[0])
+        labels.append(("id " + str(tag_id), (x, y - 8), 0.8, GREEN))
+    return labels
 
 
 def draw_grid(image, homography):
-    """Draw the board grid and cell centres where the homography says they are."""
+    """Draw the board grid and cell centres, and return the cell labels."""
 
     # 4 vertical and 4 horizontal grid lines
     for index in range(cfg.GRID_CELLS + 1):
@@ -105,13 +114,14 @@ def draw_grid(image, homography):
         cv2.line(image, (int(start[0]), int(start[1])), (int(end[0]), int(end[1])), CYAN, 2)
 
     # Cell centres labelled row,col
+    labels = []
     for row in range(cfg.GRID_CELLS):
         for col in range(cfg.GRID_CELLS):
             x, y = board_geometry.cell_center_board(row, col)
             u, v = board_geometry.board_to_pixel(homography, x, y)
             cv2.circle(image, (int(u), int(v)), 6, RED, -1)
-            cv2.putText(image, "{},{}".format(row, col), (int(u) + 8, int(v) - 8),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, RED, 2)
+            labels.append(("{},{}".format(row, col), (int(u) + 8, int(v) - 8), 0.7, RED))
+    return labels
 
 
 def draw_effector(image, tracker):
@@ -138,11 +148,6 @@ def draw_effector(image, tracker):
     return "Effector over cell {},{}: {}".format(cell[0], cell[1], position)
 
 
-def draw_text(image, lines):
-    for index in range(len(lines)):
-        cv2.putText(image, lines[index], (15, 35 + 32 * index), cv2.FONT_HERSHEY_SIMPLEX, 0.7, YELLOW, 2)
-
-
 def run_setup(source):
     """Click the 4 outer grid corners in any order; the tag positions on the sheet are then saved."""
 
@@ -155,7 +160,7 @@ def run_setup(source):
         if event != cv2.EVENT_LBUTTONDOWN or len(clicks) >= 4:
             return
 
-        # Convert from the shrunk display back to full image pixels
+        # Convert from display pixels back to camera pixels
         click = (x / state["scale"], y / state["scale"])
         clicks.append(click)
         print("Corner {} clicked at pixel ({:.0f}, {:.0f})".format(len(clicks), click[0], click[1]))
@@ -173,7 +178,7 @@ def run_setup(source):
         board_tags = board_tags_only(detect_tags(detector, frame))
 
         image = frame.copy()
-        draw_tags(image, board_tags)
+        labels = draw_tags(image, board_tags)
         for click in clicks:
             cv2.circle(image, (int(click[0]), int(click[1])), 6, RED, -1)
 
@@ -183,9 +188,7 @@ def run_setup(source):
             lines.append("Click the outer grid corners: {} of 4".format(len(clicks)))
         else:
             lines.append("Press s to save, r to redo")
-        draw_text(image, lines)
-
-        show(window, image, state["scale"])
+        show(window, image, state["scale"], labels, lines)
         key = cv2.waitKey(30) & 0xFF
 
         if key == ord("q"):
@@ -257,13 +260,13 @@ def run_tracking(source):
         tags = tracker.update(frame)
 
         image = frame.copy()
-        draw_tags(image, tags)
+        labels = draw_tags(image, tags)
         if tracker.homography is not None:
-            draw_grid(image, tracker.homography)
+            labels.extend(draw_grid(image, tracker.homography))
         effector_line = draw_effector(image, tracker)
-        draw_text(image, [tracker.status, effector_line, "Click: board position | q: quit"])
+        lines = [tracker.status, effector_line, "Click: board position | q: quit"]
 
-        show(window, image, state["scale"])
+        show(window, image, state["scale"], labels, lines)
         if cv2.waitKey(30) & 0xFF == ord("q"):
             return
 

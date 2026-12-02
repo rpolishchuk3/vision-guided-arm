@@ -257,6 +257,20 @@ The origin is on the table below S1, with +Z up and +X along the straight horizo
 
 The path check uses calibrated angles and the synchronized PWM profile to check a 10 mm table clearance for the modeled link centerlines and TCP. It does not model arm thickness, self-collisions, workpieces, or other obstacles. The path is an interpolation in joint PWM space. The TCP can follow a curved path. Coordinates and angles are estimates derived from commanded pulses.
 
+### Open-loop board cell control
+
+```powershell
+python -m applications.cell_control
+```
+
+Use `--camera 1` to select a different camera. The **Board cells** tab uses `config/board_layout.json` for tracking. If the printed layout needs setup, first run `python -m vision.viewer --setup` and close the viewer before opening cell control. The **Manual controls** tab contains the standard joint and Cartesian controls. Serial connection, parking, hold, and PWM disable are available from either tab.
+
+1. Click a cell in the camera image. The outline and row and column identify the selection. Target X and Y are the cell centre in the robot frame. A click only selects the cell.
+2. Enter Z in millimetres and pitch in degrees. Roll is optional and defaults to the current commanded roll for a move. The reachability grid checks all nine endpoints using the calibration and servo limits from the connected controller. It uses the project's configured servo limits while offline. A reachable endpoint still needs a valid trajectory from the current pose.
+3. Connect to the ESP32 and initialize S1–S5 using the existing manual controls. With settled joints and a valid board fit in the latest camera frame, select **Calculate IK** to check the trajectory, then **Move to Cell** to send it. A move requires synchronized motion support. Changing the target or starting pose, losing valid tracking, or waiting more than one second for a fresh frame invalidates the preview.
+
+**Keep the board fixed relative to the robot base, in the placement defined in `config/vision_config.py`.** Camera tracking locates the cells in the image. Arm X and Y use the configured placement throughout. The app sends one open-loop trajectory and uses the camera overlay to display the gripper during the move.
+
 ### Software tests
 
 ```powershell

@@ -89,22 +89,7 @@ class CartesianControl(ttk.LabelFrame):
                 raise ValueError('Enter numbers for X, Y, Z and pitch. Roll is optional.') from exc
             model = self.model()
             start = self.settled_pwm()
-            current = None if start is None else model.pwm_to_angles(start)
-            candidates = model.inverse_kinematics(x, y, z, pitch, roll, current=current)
-            blocked = []
-            for candidate in candidates:
-                try:
-                    if start is None:
-                        model.check_table(model.forward_pwm(candidate.pwm))
-                    else:
-                        model.validate_path(start, candidate.pwm)
-                except ValueError as exc:
-                    blocked.append(str(exc))
-                else:
-                    self.solution = candidate
-                    break
-            if self.solution is None:
-                raise ValueError('No solution passed the table check. ' + blocked[0])
+            self.solution = model.plan_move(x, y, z, pitch, roll, start_pwm=start)
             self.preview_start = start
             angles = model.pwm_to_angles(self.solution.pwm)
             joints = '  |  '.join(f'S{i} {angle:.2f}° / {pulse} µs'

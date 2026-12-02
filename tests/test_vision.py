@@ -61,7 +61,8 @@ class Scene:
 
     def tag_image(self, tag_id):
         # 300 px black square inside a white margin, 380 px in total
-        tag = cv2.aruco.generateImageMarker(self.dictionary, tag_id, 300)
+        draw_marker = getattr(cv2.aruco, 'generateImageMarker', None) or cv2.aruco.drawMarker
+        tag = draw_marker(self.dictionary, tag_id, 300)
         return cv2.copyMakeBorder(tag, 40, 40, 40, 40, cv2.BORDER_CONSTANT, value=255)
 
     def square(self, center_x, center_y, z, black_mm):
@@ -161,15 +162,18 @@ class VisionTests(unittest.TestCase):
 
     def test_board_kept_when_the_arm_hides_tags(self):
         tracker = self.tracker_for(self.scene.render())
+        self.assertTrue(tracker.valid_in_frame)
         good = tracker.homography.copy()
 
         tracker.update(self.scene.render(hidden_tags=(1, 2, 3)))
         self.assertTrue(tracker.status.startswith("Holding last position"))
+        self.assertFalse(tracker.valid_in_frame)
         self.assertTrue(np.allclose(tracker.homography, good))
 
         # Two tags are still enough to track
         tracker.update(self.scene.render(hidden_tags=(1, 3)))
         self.assertTrue(tracker.status.startswith("Tracking with tags 0 2"))
+        self.assertTrue(tracker.valid_in_frame)
 
     def test_setup_clicks_in_any_order(self):
         clicks = self.scene.grid_corner_clicks()
