@@ -21,6 +21,7 @@ if not __package__:
 
 from robot.arm import Arm, ArmError
 from robot.gripper import load_gripper_calibration
+from robot.kinematic_correction import saved_correction_or_none
 from robot.pick_place import (GripperStep, PlanError, describe_waypoint, execute, hover_only, offline_kinematics,
                               park_pwm, plan_pick_place)
 from vision.board import cell_center_arm
@@ -109,10 +110,17 @@ def main(argv=None):
     print("Pick at x {:.1f} y {:.1f} mm, place at x {:.1f} y {:.1f} mm.".format(
         pick_xy[0], pick_xy[1], place_xy[0], place_xy[1]))
 
+    # The camera calibration, if it has been run, corrects the joint angles and link lengths
+    correction = saved_correction_or_none()
+    if correction is None:
+        print("No kinematic correction saved, using the measured model.")
+    else:
+        print("Using the kinematic correction in config/kinematic_correction.json.")
+
     # Step 1: dry run plans from the park pose with the firmware limits, without the arm
     if arguments.dry_run:
         try:
-            plan = plan_pick_place(offline_kinematics(), park_pwm(), pick_xy, place_xy)
+            plan = plan_pick_place(offline_kinematics(correction), park_pwm(), pick_xy, place_xy)
         except PlanError as exc:
             print("Cannot plan: " + str(exc))
             return 1
@@ -125,7 +133,7 @@ def main(argv=None):
     print("Support the arm and clear its path before continuing.")
     arm = Arm()
     try:
-        arm.connect(arguments.port)
+        arm.connect(arguments.port, correction)
         arm.enable_at_park()
 
         # Hovering never touches the gripper, so it does not need the gripper calibration
