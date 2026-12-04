@@ -45,15 +45,16 @@ def _joint_values(values):
     return values
 
 
-def forward_kinematics(angles_deg):
-    """Compute TCP and joint locations from kinematic angles ordered S1–S5."""
+def forward_kinematics(angles_deg, links=LINKS):
+    """Compute TCP and joint locations from kinematic angles ordered S1 to S5.
+    links is (upper arm, forearm, tool) in mm. A kinematic correction may replace the measured ones."""
     a1, a2, a3, a4, a5 = _joint_values(angles_deg)
     yaw = math.radians(a1)
     cos_yaw, sin_yaw = math.cos(yaw), math.sin(yaw)
     radial, z = geom.SHOULDER_OFFSET_MM, geom.BASE_HEIGHT_MM
     joints = {'S1': (0.0, 0.0, z), 'S2': (radial * cos_yaw, radial * sin_yaw, z)}
     pitch = a2 + a3 + a4
-    for name, length, angle in zip(('S3', 'S4', 'TCP'), LINKS, (a2, a2 + a3, pitch)):
+    for name, length, angle in zip(('S3', 'S4', 'TCP'), links, (a2, a2 + a3, pitch)):
         direction = math.radians(angle)
         radial += length * math.cos(direction)
         z += length * math.sin(direction)
@@ -74,9 +75,19 @@ def _equivalents(value, limits):
 
 
 class ArmKinematics:
-    """Use the existing calibration curves and the limits advertised by the controller."""
+    """Use the existing calibration curves and the limits advertised by the controller.
 
-    def __init__(self, calibrations, servo_limits):
+    correction is an optional robot.kinematic_correction.KinematicCorrection fitted from camera
+    measurements. Its joint offsets are added to the angles the calibration curves give, and its
+    link lengths replace the measured ones. Without it the model is exactly the measured one."""
+
+    def __init__(self, calibrations, servo_limits, correction=None):
+        self.correction = correction
+        self.offsets = (0.0,) * len(geom.JOINTS)
+        self.links = LINKS
+        if correction is not None:
+            self.offsets = tuple(correction.joint_offsets_deg)
+            self.links = tuple(correction.links_mm)
         self.axes = []
         for i in geom.JOINTS:
             calibration = calibrations.get(i)
@@ -97,20 +108,26 @@ class ArmKinematics:
             slope = max(abs((b[1] - a[1]) / (b[0] - a[0]))
                         for a, b in zip(calibration.curve, calibration.curve[1:]))
             self.axes.append(_CalibratedAxis(calibration, reference, direction, (lo, hi), bounds, slope))
-        self.angle_limits = tuple(axis.angle_limits for axis in self.axes)
+        # The usable angles move with the fitted offsets. axis.angle_limits keeps the uncorrected ones.
+        corrected_limits = []
+        for axis, offset in zip(self.axes, self.offsets):
+            corrected_limits.append((axis.angle_limits[0] + offset, axis.angle_limits[1] + offset))
+        self.angle_limits = tuple(corrected_limits)
 
     def pwm_to_angles(self, pwm):
         angles = []
-        for i, pulse, axis in zip(geom.JOINTS, _joint_values(pwm), self.axes):
+        for i, pulse, axis, offset in zip(geom.JOINTS, _joint_values(pwm), self.axes, self.offsets):
             lo, hi = axis.pwm_limits
             if not lo <= pulse <= hi:
                 raise ValueError(f'S{i} PWM must be in its calibrated range {lo}–{hi} µs.')
-            angles.append(axis.direction * (axis.calibration.pwm_to_angle(pulse) - axis.reference))
+            angles.append(axis.direction * (axis.calibration.pwm_to_angle(pulse) - axis.reference) + offset)
         return tuple(angles)
 
     def angles_to_pwm(self, angles_deg):
         pwm = []
-        for i, angle, axis in zip(geom.JOINTS, _joint_values(angles_deg), self.axes):
+        for i, corrected, axis, offset in zip(geom.JOINTS, _joint_values(angles_deg), self.axes, self.offsets):
+            # Remove the fitted offset to get the angle the calibration curve describes
+            angle = corrected - offset
             lo, hi = axis.pwm_limits
             amin, amax = axis.angle_limits
             if not amin - EPS_DEG <= angle <= amax + EPS_DEG:
@@ -124,7 +141,7 @@ class ArmKinematics:
         return tuple(pwm)
 
     def forward_pwm(self, pwm):
-        return forward_kinematics(self.pwm_to_angles(pwm))
+        return forward_kinematics(self.pwm_to_angles(pwm), self.links)
 
     def inverse_kinematics(self, x, y, z, pitch_deg, roll_deg=None, *, current=None):
         """Return valid branches ordered by least travel from current kinematic angles."""
@@ -146,7 +163,7 @@ class ArmKinematics:
                       for heading, sign in ((yaw, 1), (yaw + 180, -1))
                       for base in _equivalents(heading, yaw_limits)]
 
-        upper, forearm, tool = LINKS
+        upper, forearm, tool = self.links
         pitch_deg = math.remainder(pitch_deg, 360)
         pitch = math.radians(pitch_deg)
         wrist_z = z - geom.BASE_HEIGHT_MM - tool * math.sin(pitch)
@@ -203,7 +220,7 @@ class ArmKinematics:
             # Bound height loss using |sin(a) - sin(b)| <= |a - b| and the
             # largest calibration slope. The extra half µs covers PWM rounding.
             sweep = height_bound = 0.0
-            for name, length, d, slope in zip(('S3', 'S4', 'TCP'), LINKS, delta[1:4], pitch_slopes):
+            for name, length, d, slope in zip(('S3', 'S4', 'TCP'), self.links, delta[1:4], pitch_slopes):
                 sweep += math.radians((abs(d) * (hi - lo) * 0.5 + 0.5) * slope) if d else 0.0
                 height_bound += length * sweep
                 if pose.joints[name][2] - height_bound < geom.TABLE_CLEARANCE_MM:

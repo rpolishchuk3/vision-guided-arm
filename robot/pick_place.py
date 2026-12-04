@@ -70,15 +70,17 @@ def read_servo_config(path=SERVO_CONFIG_PATH):
     return runpy.run_path(str(path))
 
 
-def offline_kinematics():
-    """Kinematics with the firmware limits from esp32/servo_config.py, for planning without the arm."""
+def offline_kinematics(correction=None):
+    """Kinematics with the firmware limits from esp32/servo_config.py, for planning without the arm.
+    correction is an optional robot.kinematic_correction.KinematicCorrection. Without it the
+    measured model is used, which keeps the tests independent of any saved calibration."""
 
     servo_config = read_servo_config()
     limits = {}
     for motor in geom.JOINTS:
         servo = servo_config["SERVOS"][motor]
         limits[motor] = (servo["min_us"], servo["max_us"])
-    return ArmKinematics(load_calibrations(), limits)
+    return ArmKinematics(load_calibrations(), limits, correction)
 
 
 def park_pwm():

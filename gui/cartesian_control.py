@@ -4,6 +4,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from config.geometry_config import JOINTS, TABLE_CLEARANCE_MM
+from robot.kinematic_correction import load_kinematic_correction
 from robot.kinematics import ArmKinematics
 
 
@@ -41,8 +42,10 @@ class CartesianControl(ttk.LabelFrame):
         self.result.set('Calculate IK to preview the target.')
 
     def model(self):
+        # Use the camera calibration from scripts/calibrate_kinematics.py when it has been saved
         return ArmKinematics(self.app.calibrations,
-                             {i: (self.app.rows[i]['lo'], self.app.rows[i]['hi']) for i in JOINTS})
+                             {i: (self.app.rows[i]['lo'], self.app.rows[i]['hi']) for i in JOINTS},
+                             load_kinematic_correction())
 
     def settled_pwm(self):
         if not self.app.ready or self.app.motion_locked:
