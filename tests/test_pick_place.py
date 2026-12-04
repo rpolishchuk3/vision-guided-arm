@@ -7,8 +7,9 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from config import motion_config as cfg
-from robot.pick_place import (GripperStep, PlanError, Waypoint, check_transit, column_heights, offline_kinematics,
-                              over_board, park_pwm, pitch_candidates, plan_pick_place)
+from robot.pick_place import (GripperStep, PlanError, Waypoint, check_transit, column_heights, fingertip_drop_mm,
+                              offline_kinematics, over_board, park_pwm, piece_tilt_deg, pitch_candidates,
+                              place_height_mm, plan_pick_place, roll_candidates, tool_rotation)
 from vision.board import cell_center_arm
 
 
@@ -71,9 +72,9 @@ class PickPlaceTests(unittest.TestCase):
                 # The move just before a grip or release is the bottom of a descent
                 bottom = steps[index - 1]
                 if step.action == "grip":
-                    expected_z = cfg.GRASP_Z_MM
+                    expected_z = plan.grasp_z
                 else:
-                    expected_z = cfg.PLACE_Z_MM
+                    expected_z = plan.place_z
 
                 reached = self.kinematics.forward_pwm(bottom.pwm)
                 self.assertLess(abs(reached.tcp[2] - expected_z), PULSE_ROUNDING_MM)
@@ -90,6 +91,69 @@ class PickPlaceTests(unittest.TestCase):
                     back = back - 1
                 self.assertTrue(steps[back].label.startswith("hover"))
                 self.assertEqual(steps[back].pitch_deg, bottom.pitch_deg)
+
+    def test_every_plan_keeps_wrist_roll_within_its_limit_and_raises_the_grasp_only_a_little(self):
+        for pick_cell in ALL_CELLS:
+            for place_cell in ALL_CELLS:
+                if pick_cell == place_cell:
+                    continue
+                with self.subTest(pick=pick_cell, place=place_cell):
+                    plan = self.plan(pick_cell, place_cell)
+                    for step in plan.steps:
+                        if isinstance(step, Waypoint):
+                            self.assertLessEqual(step.pwm[4], 1500)
+                    self.assertGreaterEqual(plan.grasp_z, cfg.GRASP_Z_MM)
+                    self.assertLessEqual(plan.grasp_z, cfg.GRASP_Z_MM + cfg.MAX_GRASP_RAISE_MM)
+
+                    # The lowest edge of the tilted piece clears the table at release
+                    lowest_edge = (plan.place_z - plan.grasp_z * math.cos(math.radians(plan.piece_tilt_deg))
+                                   - cfg.PIECE_RADIUS_MM * math.sin(math.radians(plan.piece_tilt_deg)))
+                    self.assertAlmostEqual(lowest_edge, cfg.PLACE_DROP_MM, places=6)
+
+    def test_straight_down_moves_leave_the_wrist_roll_alone(self):
+        # Middle row only: every pose is straight down, so S5 keeps its park pulse throughout
+        plan = self.plan((1, 0), (1, 2))
+        for step in plan.steps:
+            if isinstance(step, Waypoint):
+                self.assertEqual(step.pitch_deg, cfg.PREFERRED_PITCH_DEG)
+                self.assertEqual(step.pwm[4], self.start[4])
+        self.assertAlmostEqual(plan.piece_tilt_deg, 0.0, places=6)
+        self.assertAlmostEqual(plan.place_z, cfg.GRASP_Z_MM + cfg.PLACE_DROP_MM, places=6)
+
+    def test_fingertip_drop_depends_on_tilt_and_roll_misalignment(self):
+        across = cfg.JAWS_ACROSS_ARM_ROLL_DEG
+        self.assertEqual(fingertip_drop_mm(cfg.PREFERRED_PITCH_DEG, across + 90.0), 0.0)
+        self.assertAlmostEqual(fingertip_drop_mm(-70.0, across), 0.0)
+        self.assertAlmostEqual(fingertip_drop_mm(-70.0, across + 180.0), 0.0)
+        expected = cfg.JAW_HALF_SPAN_MM * math.sin(math.radians(20.0))
+        self.assertAlmostEqual(fingertip_drop_mm(-70.0, across + 90.0), expected)
+        self.assertAlmostEqual(fingertip_drop_mm(-110.0, across - 90.0), expected)
+
+    def test_roll_candidates_stay_inside_the_wrist_roll_range(self):
+        self.assertEqual(roll_candidates(self.kinematics, cfg.PREFERRED_PITCH_DEG), [None])
+        low, high = self.kinematics.angle_limits[4]
+        candidates = roll_candidates(self.kinematics, -80.0)
+        for roll in candidates:
+            self.assertGreaterEqual(roll, low - 1e-9)
+            self.assertLessEqual(roll, high + 1e-9)
+        drops = []
+        for roll in candidates:
+            drops.append(fingertip_drop_mm(-80.0, roll))
+        self.assertEqual(drops, sorted(drops))
+
+    def test_piece_tilt_follows_the_change_in_gripper_orientation(self):
+        straight = tool_rotation((10.0, 0, 0, 0, -60.0), -90.0)
+        self.assertAlmostEqual(piece_tilt_deg(straight, straight), 0.0)
+
+        # Same base angle and roll, pitch changes by 25 degrees: the piece tilts by 25 degrees
+        leaning = tool_rotation((10.0, 0, 0, 0, -60.0), -65.0)
+        self.assertAlmostEqual(piece_tilt_deg(straight, leaning), 25.0)
+
+        # Turning only about the vertical gripper axis does not tilt the piece
+        turned = tool_rotation((40.0, 0, 0, 0, -60.0), -90.0)
+        self.assertAlmostEqual(piece_tilt_deg(straight, turned), 0.0)
+
+        self.assertAlmostEqual(place_height_mm(14.0, 0.0), 14.0 + cfg.PLACE_DROP_MM)
 
     def test_gripper_steps_come_in_the_right_order(self):
         plan = self.plan((1, 1), (0, 2))
@@ -119,8 +183,10 @@ class PickPlaceTests(unittest.TestCase):
                 previous = step.pwm
 
     def test_transit_check_rejects_a_low_sweep_over_the_board(self):
-        low_left = self.kinematics.inverse_kinematics(*cell_center_arm(1, 0), 20, -90, 0)[0].pwm
-        low_right = self.kinematics.inverse_kinematics(*cell_center_arm(1, 2), 20, -90, 0)[0].pwm
+        # Straight down with the park roll, which is inside the wrist roll range
+        park_angles = self.kinematics.pwm_to_angles(self.start)
+        low_left = self.kinematics.inverse_kinematics(*cell_center_arm(1, 0), 20, -90, None, current=park_angles)[0].pwm
+        low_right = self.kinematics.inverse_kinematics(*cell_center_arm(1, 2), 20, -90, None, current=park_angles)[0].pwm
         with self.assertRaisesRegex(PlanError, "dips"):
             check_transit(self.kinematics, low_left, low_right, "sweep")
 

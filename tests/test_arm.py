@@ -156,7 +156,7 @@ class ArmTests(unittest.TestCase):
         return found
 
     def test_connect_reads_limits_and_builds_the_kinematics(self):
-        self.assertEqual(self.arm.limits(6), (1500, 2150))
+        self.assertEqual(self.arm.limits(6), (SERVO_CONFIG["SERVOS"][6]["min_us"], SERVO_CONFIG["SERVOS"][6]["max_us"]))
         self.assertIsNotNone(self.arm.kinematics)
         self.assertIsNone(self.arm.pulses[1])
 
@@ -169,10 +169,17 @@ class ArmTests(unittest.TestCase):
 
     def test_enable_with_typed_pulses_when_not_in_park(self):
         # No, then one invalid entry that is asked again, then a pulse for each motor
-        self.answers = ["n", "abc", "1500", "900", "1900", "2000", "2000", "1600"]
+        self.answers = ["n", "abc", "1500", "900", "1900", "2000", "1400", "1600"]
         self.quietly(self.arm.enable_at_park)
         self.assertEqual(self.commands("enable")[0], "enable 1 1500")
         self.assertEqual(self.arm.pulses[6], 1600)
+
+    def test_typed_pulse_outside_the_limits_is_asked_again(self):
+        # Wrist roll is limited to 1500 us, so 2000 is refused and 1500 is asked for again
+        self.answers = ["n", "1500", "900", "1900", "2000", "2000", "1500", "1800"]
+        self.quietly(self.arm.enable_at_park)
+        self.assertEqual(self.arm.pulses[5], 1500)
+        self.assertIn("  Outside the limits.", self.said)
 
     def test_cancel_while_typing_pulses_enables_nothing(self):
         self.answers = ["n", "q"]
@@ -183,7 +190,7 @@ class ArmTests(unittest.TestCase):
     def test_move_joints_sends_one_synchronized_move(self):
         self.answers = ["y"]
         self.quietly(self.arm.enable_at_park)
-        target = self.arm.kinematics.inverse_kinematics(140, 0, 100, -90, 0)[0].pwm
+        target = self.arm.kinematics.inverse_kinematics(140, 0, 100, -90, None, current=self.arm.kinematics.pwm_to_angles(PARK_JOINTS))[0].pwm
         self.quietly(self.arm.move_joints, target)
         start_text = " ".join(str(pulse) for pulse in PARK_JOINTS)
         target_text = " ".join(str(pulse) for pulse in target)
@@ -198,7 +205,7 @@ class ArmTests(unittest.TestCase):
         self.answers = ["y"]
         self.quietly(self.arm.enable_at_park)
         self.bridge.sync_reply = "start"
-        target = self.arm.kinematics.inverse_kinematics(140, 0, 100, -90, 0)[0].pwm
+        target = self.arm.kinematics.inverse_kinematics(140, 0, 100, -90, None, current=self.arm.kinematics.pwm_to_angles(PARK_JOINTS))[0].pwm
         with self.assertRaisesRegex(ArmError, "starting pulses"):
             self.quietly(self.arm.move_joints, target)
 
@@ -206,7 +213,7 @@ class ArmTests(unittest.TestCase):
         self.answers = ["y"]
         self.quietly(self.arm.enable_at_park)
         self.bridge.ignore_sync = True
-        target = self.arm.kinematics.inverse_kinematics(140, 0, 100, -90, 0)[0].pwm
+        target = self.arm.kinematics.inverse_kinematics(140, 0, 100, -90, None, current=self.arm.kinematics.pwm_to_angles(PARK_JOINTS))[0].pwm
         with self.assertRaisesRegex(ArmError, "Timed out"):
             self.quietly(self.arm.move_joints, target)
         self.assertEqual(self.bridge.written[-1], "hold")
@@ -214,11 +221,11 @@ class ArmTests(unittest.TestCase):
     def test_grip_squeezes_then_backs_off_and_release_opens(self):
         self.answers = ["y"]
         self.quietly(self.arm.enable_at_park)
-        self.arm.gripper = GripperCalibration(1600, 1900, 1940)
+        self.arm.gripper = GripperCalibration(1800, 1950, 2000)
         self.quietly(self.arm.grip)
         self.quietly(self.arm.release)
-        self.assertEqual(self.commands("move"), ["move 6 1940", "move 6 " + str(self.arm.gripper.hold_us),
-                                                 "move 6 1600"])
+        self.assertEqual(self.commands("move"), ["move 6 2000", "move 6 " + str(self.arm.gripper.hold_us),
+                                                 "move 6 1800"])
 
     def test_grip_without_calibration_explains_what_to_run(self):
         self.answers = ["y"]

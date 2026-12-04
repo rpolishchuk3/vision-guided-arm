@@ -1,4 +1,5 @@
 from pathlib import Path
+import runpy
 import sys
 import tempfile
 import unittest
@@ -7,12 +8,14 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from config import motion_config as cfg
-from robot.gripper import (GripperCalibration, closing_direction, load_gripper_calibration,
+from robot.gripper import (CALIBRATION_PATH, GripperCalibration, closing_direction, load_gripper_calibration,
                            save_gripper_calibration, suggest_firm)
 
 
+SERVO_CONFIG = runpy.run_path(str(Path(__file__).resolve().parents[1] / "esp32" / "servo_config.py"))
+
 # Firmware limits of motor 6 in esp32/servo_config.py
-LIMITS = (1500, 2150)
+LIMITS = (SERVO_CONFIG["SERVOS"][6]["min_us"], SERVO_CONFIG["SERVOS"][6]["max_us"])
 
 
 class GripperTests(unittest.TestCase):
@@ -32,12 +35,12 @@ class GripperTests(unittest.TestCase):
         self.assertFalse(clamped)
 
     def test_firm_suggestion_stops_at_the_firmware_limit(self):
-        pulse, clamped = suggest_firm(1700, 2140, LIMITS)
-        self.assertEqual(pulse, 2150)
+        pulse, clamped = suggest_firm(1700, LIMITS[1] - 10, LIMITS)
+        self.assertEqual(pulse, LIMITS[1])
         self.assertTrue(clamped)
 
-        pulse, clamped = suggest_firm(2000, 1510, LIMITS)
-        self.assertEqual(pulse, 1500)
+        pulse, clamped = suggest_firm(2000, LIMITS[0] + 10, LIMITS)
+        self.assertEqual(pulse, LIMITS[0])
         self.assertTrue(clamped)
 
     def test_hold_backs_off_from_firm_but_never_past_touching(self):
@@ -58,16 +61,32 @@ class GripperTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "past the touching"):
             GripperCalibration(1600, 1900, 1900).validate(LIMITS)
         with self.assertRaisesRegex(ValueError, "servo_config.py"):
-            GripperCalibration(1400, 1900, 1940).validate(LIMITS)
+            GripperCalibration(LIMITS[0] - 100, 1900, 1940).validate(LIMITS)
         with self.assertRaisesRegex(ValueError, "differ"):
             GripperCalibration(1900, 1900, 1940).validate(LIMITS)
+
+    def test_reference_pulses_must_be_at_the_ends_of_the_travel(self):
+        GripperCalibration(1800, 1950, 2000, 1200, 2100).validate(LIMITS)
+        with self.assertRaisesRegex(ValueError, "wide open"):
+            GripperCalibration(1800, 1950, 2000, 1850, 2100).validate(LIMITS)
+        with self.assertRaisesRegex(ValueError, "fully closed"):
+            GripperCalibration(1800, 1950, 2000, 1200, 1990).validate(LIMITS)
+
+    def test_saved_calibration_matches_servo_config_and_its_limits(self):
+        # servo_config.py keeps copies of the release and grip pulses, which must not drift apart
+        saved = load_gripper_calibration(CALIBRATION_PATH)
+        self.assertIsNotNone(saved)
+        saved.validate(LIMITS)
+        self.assertEqual(SERVO_CONFIG["GRIPPER_OPEN_US"], saved.release_us)
+        self.assertEqual(SERVO_CONFIG["GRIPPER_CLOSED_US"], saved.firm_us)
+        self.assertEqual(SERVO_CONFIG["PARK_POSITION"][6], saved.release_us)
 
     def test_save_and_load_round_trip(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "gripper.json"
             self.assertIsNone(load_gripper_calibration(path))
 
-            calibration = GripperCalibration(2100, 1800, 1760)
+            calibration = GripperCalibration(2100, 1800, 1760, None, 1700)
             save_gripper_calibration(calibration, LIMITS, path)
             self.assertEqual(load_gripper_calibration(path), calibration)
 

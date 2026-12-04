@@ -41,26 +41,29 @@ SERVOS = {
     },
     5: {
         'name': 'Wrist roll', 'model': 'MG996R', 'channel': 8,
-        'min_us': 500, 'max_us': 2600, 'center_us': 1500,
+        # 1500 is the highest roll pulse the team allows
+        'min_us': 500, 'max_us': 1500, 'center_us': 1500,
         'speed': DEFAULT_SPEED, 'accel': DEFAULT_ACCEL,
     },
     6: {
         'name': 'Gripper', 'model': 'MG996R', 'channel': 10,
-        'min_us': 1500, 'max_us': 2150, 'center_us': 1900,
+        # 1200 is wide open and 2100 fully closed with nothing in the jaws
+        'min_us': 1200, 'max_us': 2100, 'center_us': 1900,
         'speed': DEFAULT_SPEED, 'accel': DEFAULT_ACCEL,
     },
 }
 
-# Converted from the desktop joint calibration. Motor 6 is specified in PWM.
+# Park pose. Motor 6 is specified in PWM. Angles are from config/joint_calibration.json.
 PARK_POSITION = {
-    1: 2392,  # 176.60 degrees
-    2: 897,   # 136.22 degrees
-    3: 1927,  # 133.22 degrees
-    4: 2035,  # 143.14 degrees
-    5: 1998,  # 85.54 degrees
-    6: 1563,
+    1: 2400,  # base, 177.3 degrees
+    2: 900,   # shoulder, 135.9 degrees
+    3: 2000,  # elbow, 135.0 degrees
+    4: 2200,  # wrist pitch, 158.9 degrees
+    5: 1500,  # wrist roll, 42.9 degrees
+    6: 1800,  # gripper at the release pulse
 }
 
-# Fill in after checking which pulse actually opens/closes the gripper.
-GRIPPER_OPEN_US = None
-GRIPPER_CLOSED_US = None
+# Gripper pulses, increasing pulse closes. Copies of config/gripper_calibration.json, which the
+# desktop code reads. The firmware does not use them. tests/test_gripper.py checks they match.
+GRIPPER_OPEN_US = 1800      # release and approach: open enough to let go of a piece and lift
+GRIPPER_CLOSED_US = 2000    # firm grip on the 13 mm cylinder
