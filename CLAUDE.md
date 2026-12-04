@@ -27,20 +27,26 @@ a gripper camera, MG996 servos everywhere and a C++ firmware, none of which is c
   on an orange bar across the ring's hole, so the O has an orientation.
 - Measured: cylinder top 20 mm above the table, cylinder bottom 8 mm (top of the X body and the O
   bar), cylinder diameter 13 mm, O bar width 14 mm, X body 8 mm thick, wrist tag black square 18 mm,
-  camera lens 466.7 mm above the table, TOOL_MM 105.
+  camera lens 466.7 mm above the table. Links, axis to axis: base height 115 (table to shoulder
+  axis), upper arm 110, forearm 100, shoulder offset 0, TOOL_MM 105 (wrist axis to grip point).
+- Joint references (`REFERENCE_PWM`), from a straight-up pose: base 1400 aims at the board centre
+  (+x), shoulder horizontal at 430 (its calibration's 180 degree point, 1400 measured vertical),
+  elbow straight at 1500, wrist in line with the forearm at 1500, roll zero 2031.
 - Calibrated pulses (us):
   - Gripper (motor 6), increasing pulse closes: wide open 1200, release and approach 1800,
     touching the 13 mm cylinder 1950, firm grip 2000, fully closed empty 2100. Firmware limits
     1200 to 2100. Stored in `config/gripper_calibration.json`.
   - Wrist roll (motor 5): at most 1500, so the kinematic roll range is about -131 to -45.5
     degrees. Straight-down poses keep the current roll.
-  - Elbow (motor 3): 1600 = 90 degrees (straight, forearm in line with the upper arm),
-    2400 = 180 degrees. `REFERENCE_PWM[3]` is 1600 to match.
   - Park: base 2400, shoulder 900, elbow 2000, wrist pitch 2200, wrist roll 1500, gripper 1800.
-- Reach: the board rows are at 80, 140 and 200 mm from the base axis. Straight down (pitch -90)
-  only reaches the middle row. The near row needs the elbow folded to its 2600 us limit and up to
-  19 degrees of tilt. The far row is near full extension. The planner tilts as needed, and raises
-  the release when the piece hangs tilted (up to 26 degrees between near and far rows).
+- Board centre is 150 mm from the base axis (rows at 90, 150, 210). Straight down (pitch -90) only
+  reaches the middle row. The near row needs the elbow folded to its 2600 us limit and up to 19
+  degrees of tilt. The far row is near full extension. The planner tilts as needed, and raises the
+  release when the piece hangs tilted.
+- First real run (pick 1 1): the tip landed about 180 mm out instead of 140 and scraped the board.
+  The corrected references explain the sideways part only. Until the camera calibration is done,
+  `DESCENT_SAFETY_OFFSET_MM` (40) lifts every grasp and release, and the demo is run with
+  `--dry-run` or `--hover-only`.
 - Known hardware issues: the PCA9685 OE pin was floating, SDA/SCL idled at 2.3 V instead of 3.3 V,
   and the board had acid flux on it. Random servo motion or `OSError ENODEV` means suspect hardware
   before software, and say so.
@@ -62,7 +68,8 @@ a gripper camera, MG996 servos everywhere and a C++ firmware, none of which is c
   `move_to`, `grip`, `release`, `park`.
 - `robot/pick_place.py`: plans a whole pick-and-place before moving. Vertical descents from a hover
   point, pitch as close to -90 as reachable, transit height kept over the board.
-- `scripts/pick_place_demo.py`: runs one pick-and-place with per-step confirmation (`--dry-run` offline).
+- `scripts/pick_place_demo.py`: runs one pick-and-place with per-step confirmation (`--dry-run`
+  offline, `--hover-only` visits the hover points and never descends).
 - `config/motion_config.py`: all pick-and-place and gripper tunables.
 - `vision/`: `markers.py` (ArUco), `board.py` (homography, cells, board_to_arm), `camera.py`
   (camera model, height-aware projection, effector from the wrist tag), `tracker.py` (live

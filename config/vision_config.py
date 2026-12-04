@@ -29,9 +29,9 @@ TAG_TO_EFFECTOR_MM = 151.0
 
 # Board placement in the arm frame of robot/kinematics.py (x forward, y left, mm):
 # centre of the middle cell, and the directions of the board axes.
-# Tape-measured: rows at 80, 140 and 200 mm from the base axis, centred straight ahead.
-# The board-to-arm calibration (priority 3) will replace this with a fitted value.
-BOARD_CENTER_ARM_MM = (140.0, 0.0)
+# Measured after the first run: board centre 150 mm from the base axis, straight ahead, so the
+# rows are at 90, 150 and 210 mm. scripts/calibrate_kinematics.py can refine this from the camera.
+BOARD_CENTER_ARM_MM = (150.0, 0.0)
 BOARD_X_IN_ARM = (0.0, -1.0)    # board x (tag 0 -> tag 1) points to the arm's right
 BOARD_Y_IN_ARM = (-1.0, 0.0)    # board y (tag 0 -> tag 2) points toward the base
 

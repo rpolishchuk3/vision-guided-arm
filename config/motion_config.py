@@ -44,6 +44,15 @@ PIECE_RADIUS_MM = 23.0
 # Warn when a piece will hang more than this far off flat at release
 PIECE_TILT_WARN_DEG = 5.0
 
+# SAFETY: added to every grasp and release height until the arm is calibrated. The first real run
+# went at least 15 mm lower than planned and scraped the board. Set to 0 only after
+# scripts/calibrate_kinematics.py has been run and a --hover-only run lands on the cell centres.
+DESCENT_SAFETY_OFFSET_MM = 40.0
+
+# Every descent is at least this long. When the safety offset lifts the grasp close to the hover
+# height, the hover point is raised instead so the final approach is still a vertical descent.
+MIN_DESCENT_MM = 15.0
+
 # Step 3: heights for moving around
 
 # Preferred hover height above a cell, where every descent starts and every lift ends.

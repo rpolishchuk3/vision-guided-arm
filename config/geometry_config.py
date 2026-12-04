@@ -1,18 +1,24 @@
 """Arm geometry, in millimeters, and the horizontal joint reference."""
 
-BASE_HEIGHT_MM = 112
-SHOULDER_OFFSET_MM = 0
-UPPER_ARM_MM = 104
-FOREARM_MM = 99
+# Measured axis centre to axis centre
+BASE_HEIGHT_MM = 115        # table to the shoulder axis
+SHOULDER_OFFSET_MM = 0      # the shoulder axis is directly above the base axis
+UPPER_ARM_MM = 110          # shoulder axis to elbow axis
+FOREARM_MM = 100            # elbow axis to wrist pitch axis
 # Wrist pitch axis to the grip point between the jaws, measured with the gripper pointing down
 TOOL_MM = 105
 
 JOINTS = (1, 2, 3, 4, 5)
-# Pulses of the straight horizontal arm, where every kinematic angle is zero. The elbow is
-# straight at 1600 us, its measured 90 degree point (forearm in line with the upper arm).
-# The roll zero, 2031 us, is above the wrist roll firmware limit of 1500 us, so the kinematic
-# roll range is negative. That is fine: only differences from this reference matter.
-REFERENCE_PWM = {1: 1500, 2: 497, 3: 1600, 4: 1500, 5: 2031}
+# Pulses of the reference pose, where every kinematic angle is zero: base aimed at +x (the board
+# centre), upper arm, forearm and gripper all in one horizontal line. robot/kinematics.py turns a
+# pulse into an angle with the joint's calibration curve and subtracts the curve's angle at this
+# reference pulse, so only angle differences from the curve are used and its absolute labels do not
+# matter. Measured in the straight-up pose (upper arm and forearm vertical, gripper in line):
+# base 1400 aims at the board centre. The shoulder curve puts 180 degrees (horizontal) at 430 and
+# 90 degrees at 1390, matching the 1400 measured vertical within 1 degree. The elbow is straight at
+# 1500 and the wrist is in line with the forearm at 1500. The roll zero, 2031 us, is above the
+# wrist roll firmware limit of 1500 us, so the kinematic roll range is negative.
+REFERENCE_PWM = {1: 1400, 2: 430, 3: 1500, 4: 1500, 5: 2031}
 JOINT_DIRECTION = {
     1: 1,
     2: -1,

@@ -62,6 +62,7 @@ class Plan:
     grasp_z: float = None           # grip point height when gripping
     place_z: float = None           # grip point height when releasing
     piece_tilt_deg: float = None    # how far the piece is off flat when released
+    safety_offset_mm: float = 0.0   # DESCENT_SAFETY_OFFSET_MM included in grasp_z and place_z
 
 
 def read_servo_config(path=SERVO_CONFIG_PATH):
@@ -273,6 +274,15 @@ def plan_column(kinematics, x, y, current_angles, bottom_z_for):
                 if bottom_z is None:
                     break
 
+                # Keep a real vertical descent when the bottom comes close to the hover height,
+                # for example while DESCENT_SAFETY_OFFSET_MM lifts every grasp
+                if hover < bottom_z + cfg.MIN_DESCENT_MM:
+                    hover = bottom_z + cfg.MIN_DESCENT_MM
+                    hover_solution = solve_pose(kinematics, x, y, hover, pitch, hover_solution.angles_deg[4],
+                                                current_angles)
+                    if hover_solution is None:
+                        continue
+
                 column = [(hover, hover_solution)]
                 angles = hover_solution.angles_deg
                 for z in column_heights(hover, bottom_z)[1:]:
@@ -426,6 +436,7 @@ def plan_pick_place(kinematics, start_pwm, pick_xy, place_xy):
     Both points are in the arm frame (mm). Raises PlanError if any step is unsafe or unreachable."""
 
     planner = _Planner(kinematics, start_pwm)
+    offset = cfg.DESCENT_SAFETY_OFFSET_MM
     planner.add_ready()
 
     # Open before going near the piece, so the open jaws never sweep into it
@@ -436,22 +447,22 @@ def plan_pick_place(kinematics, start_pwm, pick_xy, place_xy):
         drop = fingertip_drop_mm(pitch, hover_solution.angles_deg[4])
         if drop > cfg.MAX_GRASP_RAISE_MM:
             return None
-        return cfg.GRASP_Z_MM + drop
+        return cfg.GRASP_Z_MM + drop + offset
 
     pick_pitch, pick_hover, grasp_z = planner.add_visit("the piece", pick_xy[0], pick_xy[1], pick_bottom, "grip")
     pick_rotation = tool_rotation(pick_hover.angles_deg, pick_pitch)
 
-    # The grip point is grasp_z above the bottom of the piece, which lay flat on the table
-    grasp_height = grasp_z
-    if grasp_z > cfg.GRASP_Z_MM + 0.05:
+    # Where the grip point would hold the piece above its bottom, without the safety offset
+    grasp_height = grasp_z - offset
+    if grasp_height > cfg.GRASP_Z_MM + 0.05:
         planner.plan.warnings.append(
             "grip at the piece: grasp raised {:.1f} mm to {:.1f} mm, because the tilted jaws cannot close "
-            "across the arm within the S5 limits.".format(grasp_z - cfg.GRASP_Z_MM, grasp_z))
+            "across the arm within the S5 limits.".format(grasp_height - cfg.GRASP_Z_MM, grasp_height))
 
     # Step 2: place. The piece turns with the gripper, so raise the release by its tilt.
     def place_bottom(pitch, hover_solution):
         tilt = piece_tilt_deg(pick_rotation, tool_rotation(hover_solution.angles_deg, pitch))
-        return place_height_mm(grasp_height, tilt)
+        return place_height_mm(grasp_height, tilt) + offset
 
     place_pitch, place_hover, place_z = planner.add_visit("the target", place_xy[0], place_xy[1], place_bottom,
                                                           "release")
@@ -459,6 +470,11 @@ def plan_pick_place(kinematics, start_pwm, pick_xy, place_xy):
     planner.plan.grasp_z = grasp_z
     planner.plan.place_z = place_z
     planner.plan.piece_tilt_deg = tilt
+    planner.plan.safety_offset_mm = offset
+    if offset > 0:
+        planner.plan.warnings.insert(0,
+            "SAFETY: grasp and release are {:.0f} mm higher than real (DESCENT_SAFETY_OFFSET_MM), so the "
+            "gripper stops above the piece and will not pick it up.".format(offset))
     if tilt > cfg.PIECE_TILT_WARN_DEG:
         # The bottom centre of the tilted piece is beside the grip point, not under it
         offset = grasp_height * math.sin(math.radians(tilt))
@@ -468,6 +484,22 @@ def plan_pick_place(kinematics, start_pwm, pick_xy, place_xy):
 
     planner.add_ready()
     return planner.finish()
+
+
+def hover_only(plan):
+    """The same plan without descents, lifts or gripper actions: ready, hover above the piece, hover
+    above the target, ready. Each lift ends on its hover pose, so every remaining move is one the
+    full plan already checked."""
+
+    trimmed = Plan(warnings=list(plan.warnings), grasp_z=plan.grasp_z, place_z=plan.place_z,
+                   piece_tilt_deg=plan.piece_tilt_deg, safety_offset_mm=plan.safety_offset_mm)
+    for step in plan.steps:
+        if isinstance(step, GripperStep):
+            continue
+        if step.vertical:
+            continue
+        trimmed.steps.append(step)
+    return trimmed
 
 
 def describe_waypoint(waypoint):

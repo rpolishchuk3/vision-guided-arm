@@ -1,12 +1,15 @@
 """Open-loop pick-and-place of one piece, confirmed move by move.
 
     python scripts/pick_place_demo.py --pick-cell 1 1 --place-cell 0 2 --dry-run
+    python scripts/pick_place_demo.py --pick-cell 1 1 --place-cell 0 2 --hover-only
     python scripts/pick_place_demo.py --pick-cell 1 1 --place-cell 0 2
     python scripts/pick_place_demo.py --pick-xy 140 0 --place-cell 2 0 --port /dev/ttyACM0
 
 Cells are (row, col) as in vision/board.py: row 0 is the far row next to the title, row 2 is
 next to the arm, col 0 is on the arm's left. --pick-xy is in the arm frame (x forward, y left, mm).
 --dry-run plans from the park pose without connecting, and moves nothing.
+--hover-only visits the hover points above the piece and the target and never descends or uses
+the gripper. Use it to check where the arm really goes before trusting a full run.
 """
 
 import argparse
@@ -17,8 +20,9 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from robot.arm import Arm, ArmError
-from robot.pick_place import (GripperStep, PlanError, describe_waypoint, execute, offline_kinematics, park_pwm,
-                              plan_pick_place)
+from robot.gripper import load_gripper_calibration
+from robot.pick_place import (GripperStep, PlanError, describe_waypoint, execute, hover_only, offline_kinematics,
+                              park_pwm, plan_pick_place)
 from vision.board import cell_center_arm
 
 
@@ -31,6 +35,8 @@ def parse_arguments(argv):
                         help="cell to place the piece in")
     parser.add_argument("--port", default="/dev/ttyACM0", help="ESP32 serial port (default: %(default)s)")
     parser.add_argument("--dry-run", action="store_true", help="plan from the park pose and print it, no serial")
+    parser.add_argument("--hover-only", action="store_true",
+                        help="stop at the hover points, never descend or move the gripper")
     arguments = parser.parse_args(argv)
 
     for name in ("pick_cell", "place_cell"):
@@ -48,9 +54,11 @@ def describe_step(step, arm):
     if not isinstance(step, GripperStep):
         return describe_waypoint(step)
 
-    calibration = None
     if arm is not None:
         calibration = arm.gripper
+    else:
+        # Dry run: show the pulses saved by the calibration tool
+        calibration = load_gripper_calibration()
     if calibration is None:
         return "{} (gripper not calibrated)".format(step.label)
     if step.action == "grip":
@@ -108,6 +116,8 @@ def main(argv=None):
         except PlanError as exc:
             print("Cannot plan: " + str(exc))
             return 1
+        if arguments.hover_only:
+            plan = hover_only(plan)
         print_plan(plan, None)
         return 0
 
@@ -117,12 +127,17 @@ def main(argv=None):
     try:
         arm.connect(arguments.port)
         arm.enable_at_park()
-        if arm.gripper is None:
+
+        # Hovering never touches the gripper, so it does not need the gripper calibration
+        if arm.gripper is None and not arguments.hover_only:
             print("The gripper is not calibrated. Run python tools/servo-calibration/calibration_gui.py first.")
             return 1
 
         # Step 3: plan from where the arm actually is, and show the whole plan first
         plan = plan_pick_place(arm.kinematics, arm.joint_pwm(), pick_xy, place_xy)
+        if arguments.hover_only:
+            plan = hover_only(plan)
+            print("Hover only: the arm stops at each hover point and never descends.")
         print_plan(plan, arm)
 
         # Step 4: run it, one confirmed step at a time

@@ -2,14 +2,15 @@ import math
 from pathlib import Path
 import sys
 import unittest
+from unittest import mock
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from config import motion_config as cfg
 from robot.pick_place import (GripperStep, PlanError, Waypoint, check_transit, column_heights, fingertip_drop_mm,
-                              offline_kinematics, over_board, park_pwm, piece_tilt_deg, pitch_candidates,
-                              place_height_mm, plan_pick_place, roll_candidates, tool_rotation)
+                              hover_only, offline_kinematics, over_board, park_pwm, piece_tilt_deg,
+                              pitch_candidates, place_height_mm, plan_pick_place, roll_candidates, tool_rotation)
 from vision.board import cell_center_arm
 
 
@@ -27,6 +28,12 @@ class PickPlaceTests(unittest.TestCase):
     def setUpClass(cls):
         cls.kinematics = offline_kinematics()
         cls.start = park_pwm()
+
+    def setUp(self):
+        # These tests check the real grasp geometry, so they plan without the safety offset
+        patcher = mock.patch.object(cfg, "DESCENT_SAFETY_OFFSET_MM", 0.0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def plan(self, pick_cell, place_cell):
         return plan_pick_place(self.kinematics, self.start, cell_center_arm(*pick_cell), cell_center_arm(*place_cell))
@@ -154,6 +161,41 @@ class PickPlaceTests(unittest.TestCase):
         self.assertAlmostEqual(piece_tilt_deg(straight, turned), 0.0)
 
         self.assertAlmostEqual(place_height_mm(14.0, 0.0), 14.0 + cfg.PLACE_DROP_MM)
+
+    def test_safety_offset_lifts_grasp_and_release_and_keeps_a_descent(self):
+        flat = self.plan((1, 1), (1, 0))
+        with mock.patch.object(cfg, "DESCENT_SAFETY_OFFSET_MM", 40.0):
+            lifted = self.plan((1, 1), (1, 0))
+        self.assertAlmostEqual(lifted.grasp_z, flat.grasp_z + 40.0)
+        self.assertAlmostEqual(lifted.place_z, flat.place_z + 40.0)
+        self.assertIn("SAFETY", lifted.warnings[0])
+
+        # Every hover point is at least MIN_DESCENT_MM above the bottom of its descent
+        for index, step in enumerate(lifted.steps):
+            if isinstance(step, GripperStep) and step.label != "open the jaws":
+                bottom = lifted.steps[index - 1]
+                back = index - 1
+                while lifted.steps[back].vertical:
+                    back = back - 1
+                hover = lifted.steps[back]
+                self.assertGreaterEqual(hover.xyz[2] - bottom.xyz[2], cfg.MIN_DESCENT_MM - 1e-9)
+
+    def test_hover_only_keeps_ready_and_hover_moves_and_drops_the_rest(self):
+        plan = self.plan((1, 1), (0, 2))
+        trimmed = hover_only(plan)
+        labels = []
+        for step in trimmed.steps:
+            self.assertIsInstance(step, Waypoint)
+            self.assertFalse(step.vertical)
+            labels.append(step.label)
+        self.assertEqual(labels, ["ready above the board", "hover above the piece", "hover above the target",
+                                  "ready above the board"])
+
+        # Every remaining move starts from a pose the full plan reached at the same point
+        previous = self.start
+        for step in trimmed.steps:
+            check_transit(self.kinematics, previous, step.pwm, step.label)
+            previous = step.pwm
 
     def test_gripper_steps_come_in_the_right_order(self):
         plan = self.plan((1, 1), (0, 2))
