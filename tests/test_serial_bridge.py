@@ -11,8 +11,9 @@ import unittest
 ESP32 = Path(__file__).resolve().parents[1] / 'esp32'
 CONFIG = runpy.run_path(str(ESP32 / 'servo_config.py'))
 BRIDGE = compile((ESP32 / 'serial_bridge.py').read_bytes(), 'serial_bridge.py', 'exec')
-START = (1500, 497, 1500, 1500, 2031)
-TARGET = (1800, 760, 1220, 1700, 1940)
+# Wrist roll (S5) stays inside its 500-1500 us firmware range
+START = (1500, 497, 1500, 1500, 1400)
+TARGET = (1800, 760, 1220, 1700, 1310)
 
 
 class EndSimulation(Exception):

@@ -9,13 +9,18 @@ A plan is a list of steps worked out entirely before anything moves:
 Every descent ends with the same straight-down motion from the hover point, so backlash in the
 joints is always taken up in the same direction. The pitch and roll stay fixed within each
 descent. The gripper points straight down when the arm can reach that, and tilts only as far as
-needed otherwise.
+needed otherwise. Straight down, the wrist roll is left where it is.
+
+The piece turns with the gripper. When the pick and place tilts differ, the piece hangs tilted at
+the target, so the release height is raised until its lowest edge clears the table.
 """
 
 from dataclasses import dataclass, field
 import math
 from pathlib import Path
 import runpy
+
+import numpy as np
 
 from config import geometry_config as geom
 from config import motion_config as cfg
@@ -54,6 +59,9 @@ class GripperStep:
 class Plan:
     steps: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
+    grasp_z: float = None           # grip point height when gripping
+    place_z: float = None           # grip point height when releasing
+    piece_tilt_deg: float = None    # how far the piece is off flat when released
 
 
 def read_servo_config(path=SERVO_CONFIG_PATH):
@@ -94,12 +102,99 @@ def pitch_candidates():
     return pitches
 
 
-def roll_candidates():
-    """Wrist rolls that put the jaws across the arm plane. The jaws look the same after half a
-    turn, so the roll half a turn either way is just as good and may fit the servo range better."""
+def tilt_deg(pitch):
+    """How far the gripper leans away from pointing straight down."""
+    return abs(pitch - cfg.PREFERRED_PITCH_DEG)
 
-    base = cfg.JAWS_ACROSS_ARM_ROLL_DEG
-    return [base, base + 180.0, base - 180.0]
+
+def roll_misalignment_deg(roll):
+    """Angle from 0 to 90 degrees between the jaw closing direction and across the arm plane.
+    The jaws look the same after half a turn, so the difference is taken modulo 180 degrees."""
+
+    difference = math.remainder(roll - cfg.JAWS_ACROSS_ARM_ROLL_DEG, 180.0)
+    return abs(difference)
+
+
+def fingertip_drop_mm(pitch, roll):
+    """How much lower the lower open fingertip sits than with the gripper straight down.
+    Zero when the gripper points straight down or the jaws close across the arm plane. When the
+    jaws close in the tilt plane, one fingertip swings down by its sideways offset times sin(tilt)."""
+
+    tilt = math.radians(tilt_deg(pitch))
+    misalignment = math.radians(roll_misalignment_deg(roll))
+    return cfg.JAW_HALF_SPAN_MM * abs(math.sin(misalignment)) * math.sin(tilt)
+
+
+def roll_candidates(kinematics, pitch):
+    """Wrist rolls to try at this pitch.
+
+    Straight down, the roll does not matter, so None keeps the current roll and S5 does not move.
+    Tilted, the best roll puts the jaws across the arm plane. If the S5 limits leave no such roll,
+    the ends of the S5 range are the closest alternatives. Candidates are sorted by misalignment."""
+
+    if tilt_deg(pitch) < 1e-9:
+        return [None]
+
+    low, high = kinematics.angle_limits[4]
+    across = cfg.JAWS_ACROSS_ARM_ROLL_DEG
+    candidates = []
+
+    # Every half turn from the across roll that lies inside the S5 range
+    first = math.ceil((low - across) / 180.0)
+    last = math.floor((high - across) / 180.0)
+    for turns in range(first, last + 1):
+        candidates.append(across + 180.0 * turns)
+
+    # The ends of the range, for when no across roll fits
+    candidates.append(low)
+    candidates.append(high)
+
+    candidates.sort(key=roll_misalignment_deg)
+    return candidates
+
+
+def tool_rotation(angles_deg, pitch_deg):
+    """Orientation of the gripper as a 3x3 matrix whose first column is the gripper axis.
+    The base turns about z (S1), the pitch tilts the axis up from horizontal, and the roll (S5)
+    turns about the gripper axis, counterclockwise seen from the front of the gripper."""
+
+    yaw = math.radians(angles_deg[0])
+    pitch = math.radians(pitch_deg)
+    roll = math.radians(angles_deg[4])
+
+    turn_base = np.array([[math.cos(yaw), -math.sin(yaw), 0.0],
+                          [math.sin(yaw), math.cos(yaw), 0.0],
+                          [0.0, 0.0, 1.0]])
+    # Rotating by -pitch about y tilts the x axis up by pitch
+    tilt_axis = np.array([[math.cos(pitch), 0.0, -math.sin(pitch)],
+                          [0.0, 1.0, 0.0],
+                          [math.sin(pitch), 0.0, math.cos(pitch)]])
+    turn_roll = np.array([[1.0, 0.0, 0.0],
+                          [0.0, math.cos(roll), -math.sin(roll)],
+                          [0.0, math.sin(roll), math.cos(roll)]])
+    return turn_base @ tilt_axis @ turn_roll
+
+
+def piece_tilt_deg(pick_rotation, place_rotation):
+    """How far a piece that lay flat when gripped is tilted when the gripper reaches the place pose.
+    The piece turns with the gripper, so its up direction turns by the change in orientation."""
+
+    up = np.array([0.0, 0.0, 1.0])
+    piece_up = place_rotation @ pick_rotation.T @ up
+    cosine = float(piece_up[2])
+    if cosine > 1.0:
+        cosine = 1.0
+    if cosine < -1.0:
+        cosine = -1.0
+    return math.degrees(math.acos(cosine))
+
+
+def place_height_mm(grasp_height, tilt):
+    """Grip point height for releasing a piece gripped grasp_height above its bottom and now tilted
+    by tilt degrees. The lowest edge of the piece ends PLACE_DROP_MM above the table."""
+
+    angle = math.radians(tilt)
+    return cfg.PLACE_DROP_MM + grasp_height * math.cos(angle) + cfg.PIECE_RADIUS_MM * math.sin(angle)
 
 
 def column_heights(top_z, bottom_z):
@@ -151,12 +246,14 @@ def solve_pose(kinematics, x, y, z, pitch, roll, current_angles):
     return None
 
 
-def plan_column(kinematics, x, y, bottom_z, current_angles):
-    """Hover point and vertical descent above (x, y), down to bottom_z.
-    Returns (pitch, roll, list of (z, IKSolution) from the hover point down), or raises PlanError.
+def plan_column(kinematics, x, y, current_angles, bottom_z_for):
+    """Hover point and vertical descent above (x, y).
+    bottom_z_for(pitch, hover_solution) gives the lowest grip point height for that orientation,
+    or None to reject the orientation. Returns (pitch, list of (z, IKSolution) from the hover
+    point down), or raises PlanError.
 
-    Tries straight down first and tilts only when needed. For each pitch, the hover height is
-    lowered toward HOVER_Z_MIN_MM before trying the next pitch."""
+    Tries straight down first and tilts only when needed. For each pitch and roll, the hover
+    height is lowered toward HOVER_Z_MIN_MM before trying the next one."""
 
     hover_heights = []
     hover = cfg.HOVER_Z_MM
@@ -165,19 +262,29 @@ def plan_column(kinematics, x, y, bottom_z, current_angles):
         hover = hover - cfg.HOVER_Z_STEP_MM
 
     for pitch in pitch_candidates():
-        for roll in roll_candidates():
+        for roll in roll_candidates(kinematics, pitch):
             for hover in hover_heights:
-                column = []
-                angles = current_angles
-                for z in column_heights(hover, bottom_z):
-                    solution = solve_pose(kinematics, x, y, z, pitch, roll, angles)
+                hover_solution = solve_pose(kinematics, x, y, hover, pitch, roll, current_angles)
+                if hover_solution is None:
+                    continue
+
+                # The bottom height depends on the orientation, which is the same at every hover height
+                bottom_z = bottom_z_for(pitch, hover_solution)
+                if bottom_z is None:
+                    break
+
+                column = [(hover, hover_solution)]
+                angles = hover_solution.angles_deg
+                for z in column_heights(hover, bottom_z)[1:]:
+                    # Keep the roll the hover pose has, so the jaws do not turn during the descent
+                    solution = solve_pose(kinematics, x, y, z, pitch, angles[4], angles)
                     if solution is None:
                         column = None
                         break
                     column.append((z, solution))
                     angles = solution.angles_deg
                 if column is not None:
-                    return pitch, roll, column
+                    return pitch, column
 
     raise PlanError("No reachable descent above ({:.0f}, {:.0f}) mm with up to {:.0f} degrees of tilt.".format(
         x, y, cfg.MAX_TILT_DEG))
@@ -281,25 +388,23 @@ class _Planner:
 
     def add_ready(self):
         x, y = board_geometry.board_to_arm(cfg.READY_BOARD_MM[0], cfg.READY_BOARD_MM[1])
-        solution = None
-        roll = cfg.JAWS_ACROSS_ARM_ROLL_DEG
-        for candidate in roll_candidates():
-            solution = solve_pose(self.kinematics, x, y, cfg.READY_Z_MM, cfg.PREFERRED_PITCH_DEG,
-                                  candidate, self.angles())
-            if solution is not None:
-                roll = candidate
-                break
+
+        # Straight down, so the current roll is kept and S5 does not move
+        solution = solve_pose(self.kinematics, x, y, cfg.READY_Z_MM, cfg.PREFERRED_PITCH_DEG, None, self.angles())
         if solution is None:
             raise PlanError("The ready pose ({:.0f}, {:.0f}, {:.0f}) mm is out of reach. Lower READY_Z_MM.".format(
                 x, y, cfg.READY_Z_MM))
-        self.add_move("ready above the board", (x, y, cfg.READY_Z_MM), cfg.PREFERRED_PITCH_DEG, roll, solution, False)
+        self.add_move("ready above the board", (x, y, cfg.READY_Z_MM), cfg.PREFERRED_PITCH_DEG,
+                      solution.angles_deg[4], solution, False)
 
-    def add_visit(self, name, x, y, bottom_z, action):
-        """Hover above (x, y), descend to bottom_z, run the gripper action, and lift back up."""
+    def add_visit(self, name, x, y, bottom_z_for, action):
+        """Hover above (x, y), descend, run the gripper action, and lift back up.
+        Returns (pitch, hover IKSolution, bottom height) of the chosen descent."""
 
-        pitch, roll, column = plan_column(self.kinematics, x, y, bottom_z, self.angles())
+        pitch, column = plan_column(self.kinematics, x, y, self.angles(), bottom_z_for)
 
         hover_z, hover_solution = column[0]
+        roll = hover_solution.angles_deg[4]
         self.add_move("hover above " + name, (x, y, hover_z), pitch, roll, hover_solution, False)
 
         # Down in short vertical steps
@@ -312,6 +417,9 @@ class _Planner:
         for z, solution in reversed(column[:-1]):
             self.add_move("lift above " + name, (x, y, z), pitch, roll, solution, True)
 
+        bottom_z = column[-1][0]
+        return pitch, hover_solution, bottom_z
+
 
 def plan_pick_place(kinematics, start_pwm, pick_xy, place_xy):
     """Plan picking the piece whose handle is at pick_xy and placing it at place_xy.
@@ -323,8 +431,41 @@ def plan_pick_place(kinematics, start_pwm, pick_xy, place_xy):
     # Open before going near the piece, so the open jaws never sweep into it
     planner.add_gripper("open the jaws", "release")
 
-    planner.add_visit("the piece", pick_xy[0], pick_xy[1], cfg.GRASP_Z_MM, "grip")
-    planner.add_visit("the target", place_xy[0], place_xy[1], cfg.PLACE_Z_MM, "release")
+    # Step 1: pick. A misaligned tilted gripper lowers one fingertip, so raise the grasp to match.
+    def pick_bottom(pitch, hover_solution):
+        drop = fingertip_drop_mm(pitch, hover_solution.angles_deg[4])
+        if drop > cfg.MAX_GRASP_RAISE_MM:
+            return None
+        return cfg.GRASP_Z_MM + drop
+
+    pick_pitch, pick_hover, grasp_z = planner.add_visit("the piece", pick_xy[0], pick_xy[1], pick_bottom, "grip")
+    pick_rotation = tool_rotation(pick_hover.angles_deg, pick_pitch)
+
+    # The grip point is grasp_z above the bottom of the piece, which lay flat on the table
+    grasp_height = grasp_z
+    if grasp_z > cfg.GRASP_Z_MM + 0.05:
+        planner.plan.warnings.append(
+            "grip at the piece: grasp raised {:.1f} mm to {:.1f} mm, because the tilted jaws cannot close "
+            "across the arm within the S5 limits.".format(grasp_z - cfg.GRASP_Z_MM, grasp_z))
+
+    # Step 2: place. The piece turns with the gripper, so raise the release by its tilt.
+    def place_bottom(pitch, hover_solution):
+        tilt = piece_tilt_deg(pick_rotation, tool_rotation(hover_solution.angles_deg, pitch))
+        return place_height_mm(grasp_height, tilt)
+
+    place_pitch, place_hover, place_z = planner.add_visit("the target", place_xy[0], place_xy[1], place_bottom,
+                                                          "release")
+    tilt = piece_tilt_deg(pick_rotation, tool_rotation(place_hover.angles_deg, place_pitch))
+    planner.plan.grasp_z = grasp_z
+    planner.plan.place_z = place_z
+    planner.plan.piece_tilt_deg = tilt
+    if tilt > cfg.PIECE_TILT_WARN_DEG:
+        # The bottom centre of the tilted piece is beside the grip point, not under it
+        offset = grasp_height * math.sin(math.radians(tilt))
+        planner.plan.warnings.append(
+            "release at the target: the piece hangs {:.0f} degrees off flat, so it is released from {:.1f} mm "
+            "and may land about {:.0f} mm off the cell centre.".format(tilt, place_z, offset))
+
     planner.add_ready()
     return planner.finish()
 

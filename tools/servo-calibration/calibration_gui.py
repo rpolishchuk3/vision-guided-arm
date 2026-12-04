@@ -16,13 +16,16 @@ from robot.joint_calibration import ANGLE_JOINTS, CALIBRATION_PATH, JointCalibra
 
 GRIPPER_INSTRUCTIONS = (
     "1. Enable motor 6 in the main window at a pulse close to where the jaws are now.\n"
-    "2. Step until the jaws are fully open. Stop as soon as they stop moving, do not push\n"
-    "   against the end stop (a buzzing servo is stalling). Press Mark open.\n"
-    "3. Hold a piece with its orange cylinder between the jaws. Step toward closed until both\n"
+    "2. Optional: step until the jaws are fully open, without pushing against the end stop\n"
+    "   (a buzzing servo is stalling). Press Mark wide open.\n"
+    "3. Step to the narrowest opening that still lets go of a piece and lifts clear of it.\n"
+    "   This is also the approach opening. Press Mark release.\n"
+    "4. Hold a piece with its orange cylinder between the jaws. Step toward closed until both\n"
     "   fingers just touch the cylinder. Press Mark touching.\n"
-    "4. Press Go to suggested firm grip. Check the piece cannot be pulled out easily and the\n"
+    "5. Press Go to suggested firm grip. Check the piece cannot be pulled out easily and the\n"
     "   servo is not buzzing loudly. Adjust with the step buttons, then press Mark firm grip.\n"
-    "5. Press Save. grip() and release() use the saved pulses."
+    "6. Optional: remove the piece, step until the jaws are fully closed, Mark fully closed.\n"
+    "7. Press Save. grip() and release() use the release, touching and firm grip pulses."
 )
 
 
@@ -164,16 +167,18 @@ class App(JointControlApp):
         ttk.Label(panel, textvariable=row['state']).pack(anchor='w', pady=4)
 
         # Start from the values saved last time, if any
-        marks = {'open': None, 'touch': None, 'firm': None}
+        marks = {'wide': None, 'release': None, 'touch': None, 'firm': None, 'closed': None}
         try:
             saved = load_gripper_calibration()
         except (OSError, ValueError, KeyError) as exc:
             saved = None
             self.status.set('Could not read the saved gripper calibration: ' + str(exc))
         if saved is not None:
-            marks['open'] = saved.open_us
+            marks['wide'] = saved.wide_open_us
+            marks['release'] = saved.release_us
             marks['touch'] = saved.touch_us
             marks['firm'] = saved.firm_us
+            marks['closed'] = saved.closed_empty_us
 
         step_text = tk.StringVar(value=str(motion_config.GRIPPER_STEP_US))
         marks_text = tk.StringVar()
@@ -181,7 +186,8 @@ class App(JointControlApp):
 
         def show_marks():
             parts = []
-            for key, label in (('open', 'Open'), ('touch', 'Touching'), ('firm', 'Firm grip')):
+            for key, label in (('wide', 'Wide open'), ('release', 'Release'), ('touch', 'Touching'),
+                               ('firm', 'Firm grip'), ('closed', 'Fully closed')):
                 value = marks[key]
                 if value is None:
                     parts.append('{}: not set'.format(label))
@@ -249,11 +255,11 @@ class App(JointControlApp):
             feedback.set('Recorded {} us.'.format(current))
 
         def go_to_suggested():
-            if marks['open'] is None or marks['touch'] is None:
-                feedback.set('Mark open and touching first.')
+            if marks['release'] is None or marks['touch'] is None:
+                feedback.set('Mark release and touching first.')
                 return
             try:
-                pulse, clamped = suggest_firm(marks['open'], marks['touch'], limits)
+                pulse, clamped = suggest_firm(marks['release'], marks['touch'], limits)
             except ValueError as exc:
                 feedback.set(str(exc))
                 return
@@ -268,10 +274,11 @@ class App(JointControlApp):
             go_to(marks[key])
 
         def save():
-            if marks['open'] is None or marks['touch'] is None or marks['firm'] is None:
-                feedback.set('Mark open, touching and firm grip before saving.')
+            if marks['release'] is None or marks['touch'] is None or marks['firm'] is None:
+                feedback.set('Mark release, touching and firm grip before saving.')
                 return
-            calibration = GripperCalibration(marks['open'], marks['touch'], marks['firm'])
+            calibration = GripperCalibration(marks['release'], marks['touch'], marks['firm'],
+                                             marks['wide'], marks['closed'])
             try:
                 save_gripper_calibration(calibration, limits)
             except (OSError, ValueError) as exc:
@@ -291,14 +298,16 @@ class App(JointControlApp):
         # Mark the current pulse
         mark_buttons = ttk.Frame(panel)
         mark_buttons.pack(fill='x', pady=4)
-        ttk.Button(mark_buttons, text='Mark open', command=lambda: mark('open')).pack(side='left')
-        ttk.Button(mark_buttons, text='Mark touching', command=lambda: mark('touch')).pack(side='left', padx=4)
-        ttk.Button(mark_buttons, text='Mark firm grip', command=lambda: mark('firm')).pack(side='left')
+        ttk.Button(mark_buttons, text='Mark wide open', command=lambda: mark('wide')).pack(side='left')
+        ttk.Button(mark_buttons, text='Mark release', command=lambda: mark('release')).pack(side='left', padx=4)
+        ttk.Button(mark_buttons, text='Mark touching', command=lambda: mark('touch')).pack(side='left')
+        ttk.Button(mark_buttons, text='Mark firm grip', command=lambda: mark('firm')).pack(side='left', padx=4)
+        ttk.Button(mark_buttons, text='Mark fully closed', command=lambda: mark('closed')).pack(side='left')
 
         # Move to a marked or suggested pulse
         go_buttons = ttk.Frame(panel)
         go_buttons.pack(fill='x', pady=4)
-        ttk.Button(go_buttons, text='Go to open', command=lambda: go_to_mark('open')).pack(side='left')
+        ttk.Button(go_buttons, text='Go to release', command=lambda: go_to_mark('release')).pack(side='left')
         ttk.Button(go_buttons, text='Go to suggested firm grip', command=go_to_suggested).pack(side='left', padx=4)
         ttk.Button(go_buttons, text='Go to firm grip', command=lambda: go_to_mark('firm')).pack(side='left')
 

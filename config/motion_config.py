@@ -32,12 +32,17 @@ FINGERTIP_MIN_Z_MM = 9.0
 # FINGERTIP_MIN_Z_MM. A tilted gripper raises the fingertips slightly, which only adds margin.
 GRASP_Z_MM = FINGERTIP_MIN_Z_MM + GRIP_POINT_TO_FINGERTIP_MM
 
-# Release the piece this far above where it was grasped, so it drops onto the table instead of
-# being pushed into it
+# Release the piece with its lowest edge this far above the table, so it drops onto the table
+# instead of being pushed into it. With a flat piece the grip point is then at GRASP_Z_MM + 2.
 PLACE_DROP_MM = 2.0
 
-# Grip point height when releasing a piece
-PLACE_Z_MM = GRASP_Z_MM + PLACE_DROP_MM
+# PLACEHOLDER: distance from the handle axis to the furthest edge of a piece (O outer radius, or
+# the tip of an X arm), estimated at about 23 mm from the photos. Measure it. A piece that hangs
+# tilted at the target is released higher by this radius times sin(tilt).
+PIECE_RADIUS_MM = 23.0
+
+# Warn when a piece will hang more than this far off flat at release
+PIECE_TILT_WARN_DEG = 5.0
 
 # Step 3: heights for moving around
 
@@ -87,8 +92,20 @@ MIN_ELBOW_BEND_DEG = 15.0
 # PLACEHOLDER: kinematic wrist roll (S5 angle, see Cartesian control) at which the jaws close
 # across the arm's vertical plane, that is left and right as seen from the base. With the jaws
 # in that orientation a tilted gripper keeps both fingertips at the same height. Set roll to a
-# few values in the GUI, watch the jaws, and replace this value.
+# few values in the GUI, watch the jaws, and replace this value. With wrist roll limited to
+# 1500 us the reachable kinematic roll is only about -131 to -45.5 degrees. When no roll in that
+# range closes the jaws across the arm, the planner uses the closest one and raises the grasp.
 JAWS_ACROSS_ARM_ROLL_DEG = 0.0
+
+# PLACEHOLDER: sideways distance from the gripper axis to the outer edge of a fingertip with the
+# jaws at the release pulse (1800 us). Measure it. A tilted gripper whose jaws close in the tilt
+# plane lowers one fingertip by this distance times sin(tilt).
+JAW_HALF_SPAN_MM = 12.0
+
+# The grasp is raised to keep the fingertips at FINGERTIP_MIN_Z_MM when a misaligned roll lowers
+# one of them. Beyond this raise the pads would barely reach the 8 to 20 mm cylinder, so the
+# planner tries another pitch or roll instead.
+MAX_GRASP_RAISE_MM = 4.0
 
 # Step 5: descents
 

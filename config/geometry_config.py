@@ -8,7 +8,11 @@ FOREARM_MM = 99
 TOOL_MM = 105
 
 JOINTS = (1, 2, 3, 4, 5)
-REFERENCE_PWM = {1: 1500, 2: 497, 3: 1500, 4: 1500, 5: 2031}
+# Pulses of the straight horizontal arm, where every kinematic angle is zero. The elbow is
+# straight at 1600 us, its measured 90 degree point (forearm in line with the upper arm).
+# The roll zero, 2031 us, is above the wrist roll firmware limit of 1500 us, so the kinematic
+# roll range is negative. That is fine: only differences from this reference matter.
+REFERENCE_PWM = {1: 1500, 2: 497, 3: 1600, 4: 1500, 5: 2031}
 JOINT_DIRECTION = {
     1: 1,
     2: -1,

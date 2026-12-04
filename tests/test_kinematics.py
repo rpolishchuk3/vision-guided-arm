@@ -24,7 +24,11 @@ class KinematicsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         config = runpy.run_path(str(REPO_ROOT / 'esp32' / 'servo_config.py'))
-        cls.limits = {i: (s['min_us'], s['max_us']) for i, s in config['SERVOS'].items()}
+        cls.firmware_limits = {i: (s['min_us'], s['max_us']) for i, s in config['SERVOS'].items()}
+        # The roll reference pulse (2031 us) is above the wrist roll firmware limit (1500 us). These
+        # geometry tests use the reference pose, so they widen S5 to its calibrated range.
+        cls.limits = dict(cls.firmware_limits)
+        cls.limits[5] = (500, 2600)
         cls.calibrations = load_calibrations()
         cls.arm = ArmKinematics(cls.calibrations, cls.limits)
 
@@ -46,8 +50,8 @@ class KinematicsTests(unittest.TestCase):
         pwm = (1491, 1296, 1385, 1625, 1990)
         pose = self.arm.forward_pwm(pwm)
         # The joint angles do not depend on the link lengths, unlike the TCP position
-        self.assertPointAlmostEqual(self.arm.pwm_to_angles(pwm), (-0.806, 74.906, 11.374, -11.968, -3.514), places=3)
-        self.assertAlmostEqual(pose.pitch_deg, 74.312, places=3)
+        self.assertPointAlmostEqual(self.arm.pwm_to_angles(pwm), (-0.806, 74.906, 18.971, -11.968, -3.514), places=3)
+        self.assertAlmostEqual(pose.pitch_deg, 81.909, places=3)
         self.assertAlmostEqual(pose.roll_deg, -3.514, places=3)
 
         current = self.arm.pwm_to_angles(pwm)
@@ -120,6 +124,13 @@ class KinematicsTests(unittest.TestCase):
             self.arm.forward_pwm((1500, 200, *REFERENCE[2:]))  # Board limit is wider than calibration.
         with self.assertRaisesRegex(ValueError, 'finite'):
             self.arm.inverse_kinematics(float('nan'), 0, 112, 0)
+
+    def test_firmware_limits_keep_wrist_roll_at_or_below_1500(self):
+        arm = ArmKinematics(self.calibrations, self.firmware_limits)
+        highest_roll = arm.angle_limits[4][1]
+        self.assertEqual(arm.angles_to_pwm((0, 90, -90, -90, highest_roll))[4], 1500)
+        with self.assertRaisesRegex(ValueError, 'S5'):
+            arm.angles_to_pwm((0, 90, -90, -90, highest_roll + 1))
 
     def test_straight_singularity_has_one_solution(self):
         solution, = self.arm.inverse_kinematics(REACH, 0, BASE_HEIGHT_MM, 360)

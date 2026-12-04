@@ -309,10 +309,10 @@ class Arm:
         self.set_gripper(calibration.hold_us)
 
     def release(self):
-        """Open the jaws fully and wait for the piece to come free."""
+        """Open the jaws to the release pulse and wait for the piece to come free."""
 
         calibration = self._calibration()
-        self.set_gripper(calibration.open_us)
+        self.set_gripper(calibration.release_us)
         self.wait(cfg.RELEASE_SETTLE_S)
 
     # Step 5: stopping
