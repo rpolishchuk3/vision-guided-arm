@@ -28,9 +28,19 @@ a gripper camera, MG996 servos everywhere and a C++ firmware, none of which is c
 - Measured: cylinder top 20 mm above the table, cylinder bottom 8 mm (top of the X body and the O
   bar), cylinder diameter 13 mm, O bar width 14 mm, X body 8 mm thick, wrist tag black square 18 mm,
   camera lens 466.7 mm above the table, TOOL_MM 105.
+- Calibrated pulses (us):
+  - Gripper (motor 6), increasing pulse closes: wide open 1200, release and approach 1800,
+    touching the 13 mm cylinder 1950, firm grip 2000, fully closed empty 2100. Firmware limits
+    1200 to 2100. Stored in `config/gripper_calibration.json`.
+  - Wrist roll (motor 5): at most 1500, so the kinematic roll range is about -131 to -45.5
+    degrees. Straight-down poses keep the current roll.
+  - Elbow (motor 3): 1600 = 90 degrees (straight, forearm in line with the upper arm),
+    2400 = 180 degrees. `REFERENCE_PWM[3]` is 1600 to match.
+  - Park: base 2400, shoulder 900, elbow 2000, wrist pitch 2200, wrist roll 1500, gripper 1800.
 - Reach: the board rows are at 80, 140 and 200 mm from the base axis. Straight down (pitch -90)
   only reaches the middle row. The near row needs the elbow folded to its 2600 us limit and up to
-  22 degrees of tilt. The far row is near full extension. The planner tilts as needed.
+  19 degrees of tilt. The far row is near full extension. The planner tilts as needed, and raises
+  the release when the piece hangs tilted (up to 26 degrees between near and far rows).
 - Known hardware issues: the PCA9685 OE pin was floating, SDA/SCL idled at 2.3 V instead of 3.3 V,
   and the board had acid flux on it. Random servo motion or `OSError ENODEV` means suspect hardware
   before software, and say so.
@@ -46,7 +56,8 @@ a gripper camera, MG996 servos everywhere and a C++ firmware, none of which is c
   including `BOARD_CENTER_ARM_MM`, `TAG_TO_EFFECTOR_MM`, `GRIPPER_TAG_MM`.
 - `gui/robot_control.py` (run with `python -m gui.robot_control`): joint sliders, Cartesian IK, park.
 - `tools/servo-calibration/calibration_gui.py`: records joint angle calibration points.
-- `robot/gripper.py`: gripper calibration (open, touching, firm) saved in `config/gripper_calibration.json`.
+- `robot/gripper.py`: gripper calibration (release, touching, firm, plus wide open and fully
+  closed for reference) saved in `config/gripper_calibration.json`.
 - `robot/arm.py`: blocking `Arm` wrapper around the client for scripts: enable, `move_joints`,
   `move_to`, `grip`, `release`, `park`.
 - `robot/pick_place.py`: plans a whole pick-and-place before moving. Vertical descents from a hover
@@ -63,7 +74,7 @@ a gripper camera, MG996 servos everywhere and a C++ firmware, none of which is c
 2. Open-loop pick-and-place with IK and synchronized moves.
 3. Board-to-arm calibration: fit a 2D rotation plus translation from wrist tag measurements.
 4. Piece detection: orange handle in HSV, height-corrected board position, X vs O by colour,
-   O bar angle from central moments to choose wrist roll.
+   central moments to tell the elongated O blob from the round X blob.
 5. Closed-loop correction (50% of the error per step, stop under 5 mm or after 5 iterations),
    then optionally uncalibrated visual servoing with a Broyden-updated image Jacobian.
 6. Game: board state from the camera, detect the human's move after about 1 s of stillness,
@@ -77,9 +88,16 @@ a gripper camera, MG996 servos everywhere and a C++ firmware, none of which is c
 - Keep the existing tests passing and add tests for new pure logic (detection maths, calibration
   fit, minimax). Run tests with: `python -B -m unittest discover -s tests -v`
 - Every tunable number goes in `config/` with a comment, never inside the logic.
-- The lab machine runs Windows. The ESP32 port is usually COM10. Upload firmware with
-  `python scripts/upload_esp32.py`.
-- `tests/test_vision.py` needs OpenCV 4.7 or newer (it uses `cv2.aruco.generateImageMarker`).
+
+## Lab machine setup
+
+- Linux. The ESP32 is on `/dev/ttyACM0`. Older scripts and the GUI still default to COM10, so
+  pass `--port /dev/ttyACM0` or pick the port in the GUI.
+- System Python has no pip (PEP 668). Activate the venv first: `source .venv/bin/activate`. It was
+  made with `--system-site-packages` and has mpremote and pyserial. It is git-ignored.
+- Upload firmware with `python scripts/upload_esp32.py --port /dev/ttyACM0`.
+- OpenCV is 4.6 and must not be upgraded. `tests/test_vision.py` falls back to
+  `cv2.aruco.drawMarker` when `generateImageMarker` (4.7+) is missing.
 
 ## Code style (required)
 
