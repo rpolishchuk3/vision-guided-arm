@@ -2,7 +2,7 @@
 
     python scripts/pick_place_demo.py --pick-cell 1 1 --place-cell 0 2 --dry-run
     python scripts/pick_place_demo.py --pick-cell 1 1 --place-cell 0 2
-    python scripts/pick_place_demo.py --pick-xy 140 0 --place-cell 2 0 --port COM10
+    python scripts/pick_place_demo.py --pick-xy 140 0 --place-cell 2 0 --port /dev/ttyACM0
 
 Cells are (row, col) as in vision/board.py: row 0 is the far row next to the title, row 2 is
 next to the arm, col 0 is on the arm's left. --pick-xy is in the arm frame (x forward, y left, mm).
@@ -29,7 +29,7 @@ def parse_arguments(argv):
     pick.add_argument("--pick-xy", nargs=2, type=float, metavar=("X", "Y"), help="piece handle in the arm frame, mm")
     parser.add_argument("--place-cell", nargs=2, type=int, metavar=("ROW", "COL"), required=True,
                         help="cell to place the piece in")
-    parser.add_argument("--port", default="COM10", help="ESP32 serial port (default: %(default)s)")
+    parser.add_argument("--port", default="/dev/ttyACM0", help="ESP32 serial port (default: %(default)s)")
     parser.add_argument("--dry-run", action="store_true", help="plan from the park pose and print it, no serial")
     arguments = parser.parse_args(argv)
 
@@ -55,7 +55,7 @@ def describe_step(step, arm):
         return "{} (gripper not calibrated)".format(step.label)
     if step.action == "grip":
         return "{}: gripper to firm {} us, then hold {} us".format(step.label, calibration.firm_us, calibration.hold_us)
-    return "{}: gripper to open {} us".format(step.label, calibration.open_us)
+    return "{}: gripper to release {} us".format(step.label, calibration.release_us)
 
 
 def print_plan(plan, arm):
