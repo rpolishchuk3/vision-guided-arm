@@ -61,7 +61,11 @@ class Scene:
 
     def tag_image(self, tag_id):
         # 300 px black square inside a white margin, 380 px in total
-        tag = cv2.aruco.generateImageMarker(self.dictionary, tag_id, 300)
+        # OpenCV 4.7 renamed drawMarker to generateImageMarker. The lab PC has 4.6, so support both.
+        if hasattr(cv2.aruco, "generateImageMarker"):
+            tag = cv2.aruco.generateImageMarker(self.dictionary, tag_id, 300)
+        else:
+            tag = cv2.aruco.drawMarker(self.dictionary, tag_id, 300)
         return cv2.copyMakeBorder(tag, 40, 40, 40, 40, cv2.BORDER_CONSTANT, value=255)
 
     def square(self, center_x, center_y, z, black_mm):

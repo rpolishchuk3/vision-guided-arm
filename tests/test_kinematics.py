@@ -8,12 +8,16 @@ import unittest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
-from config.geometry_config import JOINTS, REFERENCE_PWM
+from config.geometry_config import BASE_HEIGHT_MM, FOREARM_MM, JOINTS, REFERENCE_PWM, TOOL_MM, UPPER_ARM_MM
 from robot.joint_calibration import load_calibrations
 from robot.kinematics import ArmKinematics, forward_kinematics
 
 
 REFERENCE = tuple(REFERENCE_PWM[i] for i in JOINTS)
+
+# Expected points come from the measured geometry, so re-measuring a link does not break the tests.
+# REACH is the horizontal distance from the base axis to the TCP with the arm held straight out.
+REACH = UPPER_ARM_MM + FOREARM_MM + TOOL_MM
 
 
 class KinematicsTests(unittest.TestCase):
@@ -31,17 +35,18 @@ class KinematicsTests(unittest.TestCase):
     def test_horizontal_reference_uses_exact_calibration(self):
         self.assertEqual(self.arm.pwm_to_angles(REFERENCE), (0, 0, 0, 0, 0))
         pose = self.arm.forward_pwm(REFERENCE)
-        self.assertEqual(pose.tcp, (375, 0, 112))
+        self.assertEqual(pose.tcp, (REACH, 0, BASE_HEIGHT_MM))
         self.assertEqual(pose.pitch_deg, 0)
         self.assertEqual(pose.roll_deg, 0)
-        self.assertEqual(pose.joints['S2'], (0, 0, 112))
-        self.assertEqual(pose.joints['S3'], (104, 0, 112))
-        self.assertEqual(pose.joints['S4'], (203, 0, 112))
+        self.assertEqual(pose.joints['S2'], (0, 0, BASE_HEIGHT_MM))
+        self.assertEqual(pose.joints['S3'], (UPPER_ARM_MM, 0, BASE_HEIGHT_MM))
+        self.assertEqual(pose.joints['S4'], (UPPER_ARM_MM + FOREARM_MM, 0, BASE_HEIGHT_MM))
 
     def test_experimental_pose_with_corrected_shoulder_direction(self):
         pwm = (1491, 1296, 1385, 1625, 1990)
         pose = self.arm.forward_pwm(pwm)
-        self.assertPointAlmostEqual(pose.tcp, (80.006, -1.126, 476.796), places=3)
+        # The joint angles do not depend on the link lengths, unlike the TCP position
+        self.assertPointAlmostEqual(self.arm.pwm_to_angles(pwm), (-0.806, 74.906, 11.374, -11.968, -3.514), places=3)
         self.assertAlmostEqual(pose.pitch_deg, 74.312, places=3)
         self.assertAlmostEqual(pose.roll_deg, -3.514, places=3)
 
@@ -52,11 +57,16 @@ class KinematicsTests(unittest.TestCase):
         self.arm.validate_path(REFERENCE, solutions[0].pwm)
 
     def test_base_rotation_is_counterclockwise(self):
-        self.assertPointAlmostEqual(forward_kinematics((90, 0, 0, 0, 0)).tcp, (0, 375, 112))
-        self.assertPointAlmostEqual(forward_kinematics((-90, 0, 0, 0, 0)).tcp, (0, -375, 112))
+        self.assertPointAlmostEqual(forward_kinematics((90, 0, 0, 0, 0)).tcp, (0, REACH, BASE_HEIGHT_MM))
+        self.assertPointAlmostEqual(forward_kinematics((-90, 0, 0, 0, 0)).tcp, (0, -REACH, BASE_HEIGHT_MM))
 
     def test_individual_pitch_rotations(self):
-        for axis, expected in ((1, (0, 0, 487)), (2, (104, 0, 383)), (3, (203, 0, 284))):
+        expected_points = (
+            (1, (0, 0, BASE_HEIGHT_MM + REACH)),
+            (2, (UPPER_ARM_MM, 0, BASE_HEIGHT_MM + FOREARM_MM + TOOL_MM)),
+            (3, (UPPER_ARM_MM + FOREARM_MM, 0, BASE_HEIGHT_MM + TOOL_MM)),
+        )
+        for axis, expected in expected_points:
             with self.subTest(axis=axis):
                 angles = [0] * 5
                 angles[axis] = 90
@@ -66,7 +76,7 @@ class KinematicsTests(unittest.TestCase):
 
     def test_roll_does_not_change_tcp(self):
         pose = forward_kinematics((0, 0, 0, 0, 28))
-        self.assertEqual(pose.tcp, (375, 0, 112))
+        self.assertEqual(pose.tcp, (REACH, 0, BASE_HEIGHT_MM))
         self.assertEqual(pose.roll_deg, 28)
 
     def test_fk_to_ik_to_pwm_round_trip(self):
@@ -95,11 +105,11 @@ class KinematicsTests(unittest.TestCase):
 
     def test_unreachable_and_joint_limit_violations(self):
         with self.assertRaisesRegex(ValueError, 'outside the workspace'):
-            self.arm.inverse_kinematics(376, 0, 112, 0)
+            self.arm.inverse_kinematics(REACH + 1, 0, BASE_HEIGHT_MM, 0)
         with self.assertRaisesRegex(ValueError, 'outside the workspace'):
-            self.arm.inverse_kinematics(172, 0, 112, 0)  # Wrist inside the inner 5 mm radius.
+            self.arm.inverse_kinematics(TOOL_MM, 0, BASE_HEIGHT_MM, 0)  # Wrist inside the inner 5 mm radius.
         with self.assertRaisesRegex(ValueError, 'servo limits'):
-            self.arm.inverse_kinematics(375, 0, 112, 0, 100)
+            self.arm.inverse_kinematics(REACH, 0, BASE_HEIGHT_MM, 0, 100)
         limited = ArmKinematics(self.calibrations, {**self.limits, 1: (1450, 1550)})
         turned = forward_kinematics((30, 0, 0, 0, 0))
         with self.assertRaisesRegex(ValueError, 'servo limits'):
@@ -112,16 +122,16 @@ class KinematicsTests(unittest.TestCase):
             self.arm.inverse_kinematics(float('nan'), 0, 112, 0)
 
     def test_straight_singularity_has_one_solution(self):
-        solution, = self.arm.inverse_kinematics(375, 0, 112, 360)
+        solution, = self.arm.inverse_kinematics(REACH, 0, BASE_HEIGHT_MM, 360)
         self.assertEqual(solution.elbow, 'singular')
         self.assertEqual(solution.pwm, REFERENCE)
 
     def test_axis_singularity_preserves_current_base_and_optional_roll(self):
         current = (40, 90, 0, 0, 10)
-        solution, = self.arm.inverse_kinematics(0, 0, 487, 90, current=current)
+        solution, = self.arm.inverse_kinematics(0, 0, BASE_HEIGHT_MM + REACH, 90, current=current)
         self.assertEqual(solution.angles_deg[0], 40)
         self.assertEqual(solution.angles_deg[4], 10)
-        self.assertPointAlmostEqual(forward_kinematics(solution.angles_deg).tcp, (0, 0, 487))
+        self.assertPointAlmostEqual(forward_kinematics(solution.angles_deg).tcp, (0, 0, BASE_HEIGHT_MM + REACH))
 
     def test_pwm_angle_round_trips_including_reversed_axes(self):
         for axis, limits in enumerate(self.arm.angle_limits):
