@@ -28,7 +28,10 @@ a gripper camera, MG996 servos everywhere and a C++ firmware, none of which is c
 - Measured: cylinder top 20 mm above the table, cylinder bottom 8 mm (top of the X body and the O
   bar), cylinder diameter 13 mm, O bar width 14 mm, X body 8 mm thick, wrist tag black square 18 mm,
   camera lens 466.7 mm above the table. Links, axis to axis: base height 115 (table to shoulder
-  axis), upper arm 110, forearm 100, shoulder offset 0, TOOL_MM 105 (wrist axis to grip point).
+  axis), upper arm 110, forearm 100, shoulder offset 0, TOOL_MM 113 (wrist axis to grip point).
+- Measured grasp (jaws at 2000 on an X): the pads press the lower part of the cylinder, contact
+  centre about 12 mm above the table, fingertips on the X top at about 8 mm. So the grip point is
+  12 mm up (grasp at GRASP_Z_MM 13), GRIP_POINT_TO_FINGERTIP_MM 4, TAG_TO_EFFECTOR_MM 159.
 - Joint references (`REFERENCE_PWM`), from a straight-up pose: base 1400 aims at the board centre
   (+x), shoulder horizontal at 430 (its calibration's 180 degree point, 1400 measured vertical),
   elbow straight at 1500, wrist in line with the forearm at 1500, roll zero 2031.
@@ -82,7 +85,7 @@ a gripper camera, MG996 servos everywhere and a C++ firmware, none of which is c
   applies when given it: the demo, `Arm.connect` and the Cartesian GUI pass it,
   `offline_kinematics()` and the tests do not unless asked. The correction stores the board
   centre it was fitted with, and the demo warns until `BOARD_CENTER_ARM_MM` matches it.
-- Known limit of the tag fit: the tag is 46 mm above the wrist axis and the grip point 105 mm
+- Known limit of the tag fit: the tag is 46 mm above the wrist axis and the grip point 113 mm
   below it, so pitch and link errors barely show in the tag but move the grip point. In
   simulation the fit leaves up to about 3 mm at the cells. Check with `--hover-only` and close
   the rest with the closed-loop correction.

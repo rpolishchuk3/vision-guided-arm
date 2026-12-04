@@ -24,8 +24,9 @@ GRIPPER_TAG_ID = 4
 GRIPPER_TAG_MM = 18.0
 
 # Measured: from the gripper tag's surface to the middle of the effector (the point between
-# the jaws that the arm positions), measured along the gripper with the jaws closed on a piece
-TAG_TO_EFFECTOR_MM = 151.0
+# the jaws that the arm positions), along the gripper with the jaws closed on a piece. Tag top
+# 171 mm above the table, middle of the jaw pad contact 12 mm above it.
+TAG_TO_EFFECTOR_MM = 159.0
 
 # Board placement in the arm frame of robot/kinematics.py (x forward, y left, mm):
 # centre of the middle cell, and the directions of the board axes.
