@@ -25,8 +25,12 @@ a gripper camera, MG996 servos everywhere and a C++ firmware, none of which is c
 - Pieces: a red X and a blue O, 3D printed. Each has an ORANGE cylinder handle sticking up, and the
   gripper grabs that cylinder. On the X the cylinder is at the centre. On the O the cylinder sits
   on an orange bar across the ring's hole, so the O has an orientation.
-- Measurements still to fill in: cylinder top height above the table [__] mm, cylinder diameter
-  [__] mm, O bar width [__] mm, wrist tag black square [__] mm, camera lens height [__] mm.
+- Measured: cylinder top 20 mm above the table, cylinder bottom 8 mm (top of the X body and the O
+  bar), cylinder diameter 13 mm, O bar width 14 mm, X body 8 mm thick, wrist tag black square 18 mm,
+  camera lens 466.7 mm above the table, TOOL_MM 105.
+- Reach: the board rows are at 80, 140 and 200 mm from the base axis. Straight down (pitch -90)
+  only reaches the middle row. The near row needs the elbow folded to its 2600 us limit and up to
+  22 degrees of tilt. The far row is near full extension. The planner tilts as needed.
 - Known hardware issues: the PCA9685 OE pin was floating, SDA/SCL idled at 2.3 V instead of 3.3 V,
   and the board had acid flux on it. Random servo motion or `OSError ENODEV` means suspect hardware
   before software, and say so.
@@ -42,6 +46,13 @@ a gripper camera, MG996 servos everywhere and a C++ firmware, none of which is c
   including `BOARD_CENTER_ARM_MM`, `TAG_TO_EFFECTOR_MM`, `GRIPPER_TAG_MM`.
 - `gui/robot_control.py` (run with `python -m gui.robot_control`): joint sliders, Cartesian IK, park.
 - `tools/servo-calibration/calibration_gui.py`: records joint angle calibration points.
+- `robot/gripper.py`: gripper calibration (open, touching, firm) saved in `config/gripper_calibration.json`.
+- `robot/arm.py`: blocking `Arm` wrapper around the client for scripts: enable, `move_joints`,
+  `move_to`, `grip`, `release`, `park`.
+- `robot/pick_place.py`: plans a whole pick-and-place before moving. Vertical descents from a hover
+  point, pitch as close to -90 as reachable, transit height kept over the board.
+- `scripts/pick_place_demo.py`: runs one pick-and-place with per-step confirmation (`--dry-run` offline).
+- `config/motion_config.py`: all pick-and-place and gripper tunables.
 - `vision/`: `markers.py` (ArUco), `board.py` (homography, cells, board_to_arm), `camera.py`
   (camera model, height-aware projection, effector from the wrist tag), `tracker.py` (live
   tracking), `viewer.py` (setup and tracking windows).
