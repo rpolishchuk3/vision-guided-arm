@@ -21,3 +21,7 @@ Close the main GUI or disconnect it from the port. Support the arm and keep its 
 3. Use **?s** to preview degree control in the calibrated range. An asterisk marks extrapolated values. The gripper uses PWM.
 
 Both GUIs load the same data on connection. Reconnect the main GUI to pick up calibration changes. The displayed output angle is computed from the commanded pulse. The servos do not report physical position. Verify travel before updating joint limits or using the included data on another assembly.
+
+## Calibrate the gripper
+
+Enable motor 6 at a pulse close to where the jaws are, then click **Gripper** on its row. The window walks through three pulses: fully open, just touching the orange cylinder, and a firm grip slightly past touching (suggested at touching + 40 us). **Save** writes `config/gripper_calibration.json`, which `grip()` and `release()` in `robot/arm.py` use. `grip()` squeezes to the firm pulse, waits, then backs off slightly to limit stall current. Pulses are limited to motor 6 `min_us`/`max_us` in `esp32/servo_config.py`. Widening them needs a firmware re-upload.
