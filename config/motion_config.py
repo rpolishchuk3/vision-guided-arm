@@ -20,16 +20,18 @@ X_BODY_MM = 8.0
 
 # Step 2: grasp heights
 
-# PLACEHOLDER: distance from the grip point (the TCP of robot/kinematics.py) down to the lowest
-# point of the jaw fingertips, measured along the gripper. Measure it and replace this value.
-GRIP_POINT_TO_FINGERTIP_MM = 5.0
+# Distance from the grip point (the TCP of robot/kinematics.py) down to the lowest point of the
+# jaw fingertips, along the gripper. Measured on a real grasp: the middle of the pad contact is
+# 12 mm above the table and the fingertips rest on the X top at about 8 mm.
+GRIP_POINT_TO_FINGERTIP_MM = 4.0
 
 # Lowest height the fingertips may reach. Just above the 8 mm X body and O bar, so they never
 # press on the piece itself.
 FINGERTIP_MIN_Z_MM = 9.0
 
-# Grip point height when grasping. With the gripper pointing down this puts the fingertips at
-# FINGERTIP_MIN_Z_MM. A tilted gripper raises the fingertips slightly, which only adds margin.
+# Grip point height when grasping, 13 mm. With the gripper pointing down this puts the fingertips
+# at FINGERTIP_MIN_Z_MM, just above the X top, and the pads on the lower part of the cylinder as
+# in the measured grasp. A tilted gripper raises the fingertips slightly, which only adds margin.
 GRASP_Z_MM = FINGERTIP_MIN_Z_MM + GRIP_POINT_TO_FINGERTIP_MM
 
 # Release the piece with its lowest edge this far above the table, so it drops onto the table
@@ -57,7 +59,7 @@ MIN_DESCENT_MM = 15.0
 
 # Preferred hover height above a cell, where every descent starts and every lift ends.
 # While carrying, the piece bottom hangs GRASP_Z_MM below the grip point, so at 55 mm it is
-# 41 mm above the table and 21 mm above the other handles.
+# 42 mm above the table and 22 mm above the other handles.
 HOVER_Z_MM = 55.0
 
 # Lowest hover height the planner may fall back to when HOVER_Z_MM is out of reach
@@ -124,7 +126,8 @@ DESCENT_STEP_MM = 10.0
 
 # Warn when a pose puts the gripper this close to the base axis below shoulder height.
 # Only the table is modelled by the path check, so this is a warning for the person watching.
-BASE_WARN_RADIUS_MM = 90.0
+# The near row is at exactly 90 mm, so the limit is above that to always flag it.
+BASE_WARN_RADIUS_MM = 100.0
 
 # Step 6: gripper behaviour
 

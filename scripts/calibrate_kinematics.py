@@ -20,7 +20,7 @@ all four board tags with the arm parked, and tag 4 when the arm is above the boa
 
 --fit-only repeats steps 4 and 5 offline on a saved data file (5 only if it has check poses).
 The upper arm and forearm lengths are fitted along with the offsets. A wrong link length hardly
-shows in the tag error (the tag is 151 mm from the grip point, on the other side of the wrist)
+shows in the tag error (the tag is 159 mm from the grip point, on the other side of the wrist)
 but moves the grip point by several mm, so --offsets-only should only be used for comparison.
 --fixed-board keeps BOARD_CENTER_ARM_MM as it is instead of fitting a shift of the board.
 """
