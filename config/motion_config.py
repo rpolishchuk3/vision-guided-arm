@@ -1,0 +1,137 @@
+"""Pick-and-place and gripper settings. Lengths in mm (arm frame, z up from the table),
+angles in degrees, times in seconds, pulses in microseconds."""
+
+# Step 1: piece geometry, measured with calipers
+
+# Top of the orange cylinder handle above the table
+HANDLE_TOP_MM = 20.0
+
+# Bottom of the usable cylinder, where it meets the X body or the O bar
+HANDLE_BOTTOM_MM = 8.0
+
+# Diameter of the orange cylinder
+HANDLE_DIAMETER_MM = 13.0
+
+# Width of the orange bar across the O. Wider than the cylinder, so the jaws always land on it.
+O_BAR_WIDTH_MM = 14.0
+
+# Thickness of the X body
+X_BODY_MM = 8.0
+
+# Step 2: grasp heights
+
+# PLACEHOLDER: distance from the grip point (the TCP of robot/kinematics.py) down to the lowest
+# point of the jaw fingertips, measured along the gripper. Measure it and replace this value.
+GRIP_POINT_TO_FINGERTIP_MM = 5.0
+
+# Lowest height the fingertips may reach. Just above the 8 mm X body and O bar, so they never
+# press on the piece itself.
+FINGERTIP_MIN_Z_MM = 9.0
+
+# Grip point height when grasping. With the gripper pointing down this puts the fingertips at
+# FINGERTIP_MIN_Z_MM. A tilted gripper raises the fingertips slightly, which only adds margin.
+GRASP_Z_MM = FINGERTIP_MIN_Z_MM + GRIP_POINT_TO_FINGERTIP_MM
+
+# Release the piece this far above where it was grasped, so it drops onto the table instead of
+# being pushed into it
+PLACE_DROP_MM = 2.0
+
+# Grip point height when releasing a piece
+PLACE_Z_MM = GRASP_Z_MM + PLACE_DROP_MM
+
+# Step 3: heights for moving around
+
+# Preferred hover height above a cell, where every descent starts and every lift ends.
+# While carrying, the piece bottom hangs GRASP_Z_MM below the grip point, so at 55 mm it is
+# 41 mm above the table and 21 mm above the other handles.
+HOVER_Z_MM = 55.0
+
+# Lowest hover height the planner may fall back to when HOVER_Z_MM is out of reach
+HOVER_Z_MIN_MM = 45.0
+
+# How much the planner lowers the hover height per attempt
+HOVER_Z_STEP_MM = 5.0
+
+# Extra clearance between a carried piece and the tops of the other handles
+TRANSIT_MARGIN_MM = 10.0
+
+# Lowest grip point height allowed while moving over the board, except during the final
+# descent and lift. Keeps a carried piece above the other handles.
+TRANSIT_MIN_Z_MM = HANDLE_TOP_MM + GRASP_Z_MM + TRANSIT_MARGIN_MM
+
+# How far beyond the printed grid the transit height rule still applies, because pieces can
+# hang over the cell edges
+BOARD_KEEPOUT_MARGIN_MM = 30.0
+
+# Pose to wait in above the board centre, between moves and before parking. Board centre in
+# board mm is (90, 90). READY_Z_MM must be reachable straight down above the centre cell.
+READY_BOARD_MM = (90.0, 90.0)
+READY_Z_MM = 100.0
+
+# Step 4: gripper orientation
+
+# Preferred pitch: the gripper pointing straight down
+PREFERRED_PITCH_DEG = -90.0
+
+# The planner tilts the gripper up to this far from straight down when a cell is out of reach.
+# Negative offsets lean the fingertips toward the base (near row), positive away (far row).
+MAX_TILT_DEG = 25.0
+
+# Tilt search step
+TILT_STEP_DEG = 1.0
+
+# Reject poses with the elbow almost straight. Near full extension, small target errors need
+# large joint changes, and the arm cannot correct outward.
+MIN_ELBOW_BEND_DEG = 15.0
+
+# PLACEHOLDER: kinematic wrist roll (S5 angle, see Cartesian control) at which the jaws close
+# across the arm's vertical plane, that is left and right as seen from the base. With the jaws
+# in that orientation a tilted gripper keeps both fingertips at the same height. Set roll to a
+# few values in the GUI, watch the jaws, and replace this value.
+JAWS_ACROSS_ARM_ROLL_DEG = 0.0
+
+# Step 5: descents
+
+# The firmware interpolates joints, not straight lines, so a long descent can drift sideways.
+# Descents and lifts are split into steps no longer than this.
+DESCENT_STEP_MM = 10.0
+
+# Warn when a pose puts the gripper this close to the base axis below shoulder height.
+# Only the table is modelled by the path check, so this is a warning for the person watching.
+BASE_WARN_RADIUS_MM = 90.0
+
+# Step 6: gripper behaviour
+
+# Where grip(), release() and the calibration tool store the gripper pulses
+GRIPPER_CALIBRATION_FILE = "gripper_calibration.json"
+
+# Calibration tool: default pulse step, and how far past "touching" the firm grip is suggested
+GRIPPER_STEP_US = 10
+FIRM_PAST_TOUCH_US = 40
+
+# After closing to the firm grip, wait this long, then back off to reduce stall current
+GRIP_SETTLE_S = 0.4
+
+# How far grip() backs off from the firm pulse toward "touching" to hold the piece. The hold
+# pulse never goes past "touching", so the jaws keep squeezing.
+GRIP_HOLD_BACKOFF_US = 15
+
+# Wait after opening the jaws before lifting, so the piece is free
+RELEASE_SETTLE_S = 0.3
+
+# Wait after reaching a grasp or place pose before moving the gripper, so the arm stops swaying
+ARM_SETTLE_S = 0.4
+
+# Step 7: communication timeouts
+
+# Waiting for the ESP32 handshake. robot/client.py gives up after 30 s by itself.
+CONNECT_TIMEOUT_S = 35.0
+
+# Waiting for an enable command to be confirmed
+ENABLE_TIMEOUT_S = 3.0
+
+# Waiting for one synchronized move, gripper move or park to finish
+MOVE_TIMEOUT_S = 20.0
+
+# Pause between serial polls while waiting
+POLL_INTERVAL_S = 0.01
