@@ -50,8 +50,8 @@ class KinematicsTests(unittest.TestCase):
         pwm = (1491, 1296, 1385, 1625, 1990)
         pose = self.arm.forward_pwm(pwm)
         # The joint angles do not depend on the link lengths, unlike the TCP position
-        self.assertPointAlmostEqual(self.arm.pwm_to_angles(pwm), (-0.806, 74.906, 18.971, -11.968, -3.514), places=3)
-        self.assertAlmostEqual(pose.pitch_deg, 81.909, places=3)
+        self.assertPointAlmostEqual(self.arm.pwm_to_angles(pwm), (8.149, 81.1875, 11.374, -11.968, -3.514), places=3)
+        self.assertAlmostEqual(pose.pitch_deg, 80.593, places=3)
         self.assertAlmostEqual(pose.roll_deg, -3.514, places=3)
 
         current = self.arm.pwm_to_angles(pwm)
@@ -111,7 +111,8 @@ class KinematicsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'outside the workspace'):
             self.arm.inverse_kinematics(REACH + 1, 0, BASE_HEIGHT_MM, 0)
         with self.assertRaisesRegex(ValueError, 'outside the workspace'):
-            self.arm.inverse_kinematics(TOOL_MM, 0, BASE_HEIGHT_MM, 0)  # Wrist inside the inner 5 mm radius.
+            # Wrist 2 mm from the shoulder, inside the inner radius UPPER_ARM_MM - FOREARM_MM
+            self.arm.inverse_kinematics(TOOL_MM + 2, 0, BASE_HEIGHT_MM, 0)
         with self.assertRaisesRegex(ValueError, 'servo limits'):
             self.arm.inverse_kinematics(REACH, 0, BASE_HEIGHT_MM, 0, 100)
         limited = ArmKinematics(self.calibrations, {**self.limits, 1: (1450, 1550)})
@@ -157,12 +158,13 @@ class KinematicsTests(unittest.TestCase):
         self.arm.validate_path(REFERENCE, safe)
         with self.assertRaisesRegex(ValueError, 'PWM'):
             self.arm.validate_path(REFERENCE, (419, *REFERENCE[1:]))
-        # Both endpoints clear the table, but S4 dips below the margin mid-move.
-        start = self.arm.angles_to_pwm((0, -4, -108, -100, 0))
-        target = self.arm.angles_to_pwm((0, -4, -58, 70, 0))
+        # Both endpoints clear the table, but the tool tip dips below the margin mid-move.
+        # (With the shoulder at or above horizontal the wrist axis cannot get that low.)
+        start = self.arm.angles_to_pwm((0, 0, -100, -100, 0))
+        target = self.arm.angles_to_pwm((0, 0, -20, 30, 0))
         self.arm.check_table(self.arm.forward_pwm(start))
         self.arm.check_table(self.arm.forward_pwm(target))
-        with self.assertRaisesRegex(ValueError, 'S4.*table clearance'):
+        with self.assertRaisesRegex(ValueError, 'TCP.*table clearance'):
             self.arm.validate_path(start, target)
 
 
