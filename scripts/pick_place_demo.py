@@ -10,6 +10,11 @@ next to the arm, col 0 is on the arm's left. --pick-xy is in the arm frame (x fo
 --dry-run plans from the park pose without connecting, and moves nothing.
 --hover-only visits the hover points above the piece and the target and never descends or uses
 the gripper. Use it to check where the arm really goes before trusting a full run.
+
+Every move is a staged transit: straight up to the travel height, across, straight down, in
+short steps. The plan is shown and confirmed one segment at a time. Each step prints the planned
+upper arm and forearm angles from horizontal and the gripper angle from vertical, to check with a
+phone level held along each link.
 """
 
 import argparse
@@ -23,7 +28,7 @@ from robot.arm import Arm, ArmError
 from robot.gripper import load_gripper_calibration
 from robot.kinematic_correction import saved_correction_or_none
 from robot.pick_place import (GripperStep, PlanError, describe_waypoint, execute, hover_only, offline_kinematics,
-                              park_pwm, plan_pick_place)
+                              park_pwm, plan_park_return, plan_pick_place, step_groups)
 from vision.board import cell_center_arm
 
 
@@ -68,9 +73,16 @@ def describe_step(step, arm):
 
 
 def print_plan(plan, arm):
+    """One line per segment: a transit's short steps share a label, so only the segment's last
+    step (where it ends) is shown, with the number of steps."""
+
     print("Plan:")
-    for number, step in enumerate(plan.steps, 1):
-        print("  {:2d}. {}".format(number, describe_step(step, arm)))
+    for number, group in enumerate(step_groups(plan.steps), 1):
+        if len(group) == 1:
+            count = ""
+        else:
+            count = " ({} steps, ends at)".format(len(group))
+        print("  {:2d}.{} {}".format(number, count, describe_step(group[-1], arm)))
     if plan.warnings:
         print("Watch for:")
         for warning in plan.warnings:
@@ -78,17 +90,20 @@ def print_plan(plan, arm):
 
 
 def make_confirm(arm):
-    """Ask before every step. Enter runs it, a runs the rest without asking, anything else stops."""
+    """Ask before every segment (steps sharing a label). Enter runs it, a runs the rest without
+    asking, anything else stops. Every step is printed as it runs."""
 
-    state = {"ask": True}
+    state = {"ask": True, "label": None}
 
     def confirm(step):
-        if not state["ask"]:
+        new_segment = step.label != state["label"]
+        state["label"] = step.label
+        if not state["ask"] or not new_segment:
             print("  " + describe_step(step, arm))
             return True
         print()
         print("Next: " + describe_step(step, arm))
-        answer = input("[Enter] run, a = run all remaining, s = stop and hold: ").strip().lower()
+        answer = input("[Enter] run this segment, a = run all remaining, s = stop and hold: ").strip().lower()
         if answer == "":
             return True
         if answer == "a":
@@ -97,6 +112,18 @@ def make_confirm(arm):
         return False
 
     return confirm
+
+
+def return_and_park(arm, confirm):
+    """Staged transit back to the park pulses, then the firmware park, which disables PWM."""
+
+    plan = plan_park_return(arm.kinematics, arm.joint_pwm())
+    print_plan(plan, arm)
+    if not execute(arm, plan, confirm):
+        print("Stopped. The arm holds its last pose.")
+        return False
+    arm.park()
+    return True
 
 
 def main(argv=None):
@@ -148,15 +175,16 @@ def main(argv=None):
             print("Hover only: the arm stops at each hover point and never descends.")
         print_plan(plan, arm)
 
-        # Step 4: run it, one confirmed step at a time
-        finished = execute(arm, plan, make_confirm(arm))
+        # Step 4: run it, one confirmed segment at a time
+        confirm = make_confirm(arm)
+        finished = execute(arm, plan, confirm)
         if not finished:
             print("Stopped. The arm holds its last pose.")
             return 1
 
-        answer = input("Done. Park and disable PWM? [y/N] ").strip().lower()
+        answer = input("Done. Go back to park and disable PWM? [y/N] ").strip().lower()
         if answer == "y":
-            arm.park()
+            return_and_park(arm, make_confirm(arm))
         return 0
     except PlanError as exc:
         print("Cannot plan: " + str(exc))

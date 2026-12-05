@@ -10,46 +10,46 @@ TAG_ABOVE_WRIST_MM = 46.0
 
 # Step 2: poses
 
-# Lowest grip point height of any calibration pose. The first run went at least 15 mm lower than
-# planned, so this keeps a margin even if the model is that wrong.
-MIN_POSE_Z_MM = 60.0
+# Lowest grip point height of any calibration pose. The hover-only run with the measured model
+# still went too low, so the poses stay high until the model is corrected.
+MIN_POSE_Z_MM = 100.0
 
-# Poses to measure, as (board x, board y, grip point height, preferred pitch). Board mm: x from
-# tag 0 toward tag 1, y from tag 0 toward tag 2 (toward the base), grid from 0 to 180. Spread
-# over the board, at different heights and pitches, so each joint offset shows up differently.
+# Poses to measure, as (board x, board y, grip point height). Board mm: x from tag 0 toward tag 1,
+# y from tag 0 toward tag 2 (toward the base), grid from 0 to 180. Spread over the board and over
+# heights from 100 to 160 mm, so the arm is measured both stretched out and pulled in. That
+# separates a constant joint offset from sag that grows with how far the arm reaches.
 FIT_POSES = (
-    (90.0, 90.0, 110.0, -90.0),      # centre, high
-    (30.0, 90.0, 80.0, -90.0),       # middle row, left
-    (150.0, 90.0, 80.0, -90.0),      # middle row, right
-    (60.0, 60.0, 100.0, -80.0),      # between far and middle, left
-    (120.0, 120.0, 100.0, -95.0),    # between middle and near, right
-    (90.0, 150.0, 90.0, -100.0),     # near row, centre
-    (30.0, 150.0, 70.0, -100.0),     # near row, left
-    (150.0, 150.0, 70.0, -100.0),    # near row, right
-    (90.0, 30.0, 70.0, -75.0),       # far row, centre
-    (30.0, 30.0, 65.0, -75.0),       # far row, left
-    (150.0, 30.0, 65.0, -75.0),      # far row, right
-    (90.0, 90.0, 70.0, -70.0),       # centre, low, tilted outward
+    (90.0, 90.0, 160.0),      # centre, high, first because it is the safest
+    (30.0, 60.0, 140.0),      # between far and middle row, left
+    (150.0, 60.0, 120.0),     # between far and middle row, right
+    (90.0, 30.0, 140.0),      # far row, centre
+    (30.0, 30.0, 100.0),      # far row, left, low: most stretched out
+    (150.0, 30.0, 160.0),     # far row, right, high
+    (30.0, 120.0, 160.0),     # between middle and near row, left, high
+    (150.0, 120.0, 100.0),    # between middle and near row, right, low
+    (90.0, 120.0, 120.0),     # between middle and near row, centre
+    (30.0, 150.0, 120.0),     # near row, left
+    (150.0, 150.0, 140.0),    # near row, right
+    (90.0, 60.0, 100.0),      # between far and middle row, centre, low
 )
 
 # Poses that are not used in the fit, only to check it afterwards
 VALIDATION_POSES = (
-    (60.0, 120.0, 85.0, -90.0),
-    (120.0, 60.0, 85.0, -85.0),
-    (45.0, 90.0, 95.0, -95.0),
-    (135.0, 75.0, 75.0, -90.0),
+    (60.0, 90.0, 130.0),
+    (120.0, 45.0, 110.0),
+    (120.0, 135.0, 150.0),
+    (60.0, 135.0, 105.0),
 )
+
+# The pitch of each pose is chosen as close to straight down as possible while every joint stays
+# inside its measured calibration points. The gripper may lean at most this far from vertical,
+# so the tag still faces the overhead camera.
+MAX_POSE_TILT_DEG = 35.0
 
 # Visiting order: poses are visited from high to low, so a large model error shows up before the
 # arm comes near the board. The next pose is the nearest among those at most this much lower
 # than the highest pose left.
-VISIT_HEIGHT_BAND_MM = 10.0
-
-# When a pose's preferred pitch is out of reach, try pitches up to this far from it
-POSE_PITCH_SEARCH_DEG = 15.0
-
-# Keep the tag facing the overhead camera: the gripper may lean at most this far from straight down
-MAX_POSE_TILT_DEG = 35.0
+VISIT_HEIGHT_BAND_MM = 20.0
 
 # Step 3: measuring
 

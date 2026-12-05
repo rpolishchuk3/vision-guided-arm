@@ -9,8 +9,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from config import motion_config as cfg
 from robot.pick_place import (GripperStep, PlanError, Waypoint, check_transit, column_heights, fingertip_drop_mm,
-                              hover_only, offline_kinematics, over_board, park_pwm, piece_tilt_deg,
-                              pitch_candidates, place_height_mm, plan_pick_place, roll_candidates, tool_rotation)
+                              hover_only, level_text, link_level, offline_kinematics, over_board, park_pwm,
+                              piece_tilt_deg, pitch_candidates, place_height_mm, plan_park_return, plan_pick_place,
+                              roll_candidates, step_groups, tool_rotation, travel_heights)
 from vision.board import cell_center_arm
 
 
@@ -118,12 +119,14 @@ class PickPlaceTests(unittest.TestCase):
                     self.assertAlmostEqual(lowest_edge, cfg.PLACE_DROP_MM, places=6)
 
     def test_straight_down_moves_leave_the_wrist_roll_alone(self):
-        # Middle row only: every pose is straight down, so S5 keeps its park pulse throughout
+        # Middle row only: every hover, descent and lift is straight down, and S5 keeps its park
+        # pulse throughout, also while the transits tilt the gripper
         plan = self.plan((1, 0), (1, 2))
         for step in plan.steps:
             if isinstance(step, Waypoint):
-                self.assertEqual(step.pitch_deg, cfg.PREFERRED_PITCH_DEG)
                 self.assertEqual(step.pwm[4], self.start[4])
+                if step.stage == "column" or step.label.startswith("hover"):
+                    self.assertEqual(step.pitch_deg, cfg.PREFERRED_PITCH_DEG)
         self.assertAlmostEqual(plan.piece_tilt_deg, 0.0, places=6)
         self.assertAlmostEqual(plan.place_z, cfg.GRASP_Z_MM + cfg.PLACE_DROP_MM, places=6)
 
@@ -187,14 +190,16 @@ class PickPlaceTests(unittest.TestCase):
         for step in trimmed.steps:
             self.assertIsInstance(step, Waypoint)
             self.assertFalse(step.vertical)
-            labels.append(step.label)
+            self.assertNotEqual(step.stage, "column")
+            if step.stage == "pose":
+                labels.append(step.label)
         self.assertEqual(labels, ["ready above the board", "hover above the piece", "hover above the target",
                                   "ready above the board"])
 
         # Every remaining move starts from a pose the full plan reached at the same point
         previous = self.start
         for step in trimmed.steps:
-            check_transit(self.kinematics, previous, step.pwm, step.label)
+            self.kinematics.validate_path(previous, step.pwm)
             previous = step.pwm
 
     def test_gripper_steps_come_in_the_right_order(self):
@@ -220,9 +225,71 @@ class PickPlaceTests(unittest.TestCase):
         previous = self.start
         for step in plan.steps:
             if isinstance(step, Waypoint):
-                if not step.vertical:
+                if step.stage == "travel":
                     check_transit(self.kinematics, previous, step.pwm, step.label)
                 previous = step.pwm
+
+    def test_transits_rise_cross_and_lower_in_short_steps(self):
+        plan = self.plan((2, 0), (0, 2))
+        previous = self.kinematics.forward_pwm(self.start).tcp
+        for group in step_groups(plan.steps):
+            first = group[0]
+            if not isinstance(first, Waypoint) or first.stage == "column":
+                if isinstance(group[-1], Waypoint):
+                    previous = self.kinematics.forward_pwm(group[-1].pwm).tcp
+                continue
+            for step in group:
+                reached = self.kinematics.forward_pwm(step.pwm).tcp
+                dx = reached[0] - previous[0]
+                dy = reached[1] - previous[1]
+                dz = reached[2] - previous[2]
+                horizontal = math.sqrt(dx**2 + dy**2)
+                if step.stage in ("rise", "lower"):
+                    # Straight up or down: the grip point keeps its x and y
+                    self.assertLess(horizontal, PULSE_ROUNDING_MM)
+                if step.stage == "rise":
+                    self.assertGreater(dz, -PULSE_ROUNDING_MM)
+                if step.stage == "lower":
+                    self.assertLess(dz, PULSE_ROUNDING_MM)
+                if step.stage == "travel":
+                    # Across at one height, never below the transit height
+                    self.assertLess(abs(dz), PULSE_ROUNDING_MM)
+                    self.assertGreaterEqual(step.xyz[2], cfg.TRANSIT_MIN_Z_MM)
+                self.assertLess(math.sqrt(horizontal**2 + dz**2), cfg.TRANSIT_STEP_MM + 2 * PULSE_ROUNDING_MM)
+                previous = reached
+
+    def test_plan_starts_by_rising_from_park(self):
+        plan = self.plan((1, 1), (1, 0))
+        park = self.kinematics.forward_pwm(self.start).tcp
+        first = plan.steps[0]
+        self.assertEqual(first.stage, "rise")
+        self.assertAlmostEqual(first.xyz[0], park[0])
+        self.assertAlmostEqual(first.xyz[1], park[1])
+        self.assertGreater(first.xyz[2], park[2])
+
+    def test_return_to_park_ends_on_the_park_pulses(self):
+        plan = self.plan((1, 1), (1, 0))
+        back = plan_park_return(self.kinematics, plan.steps[-1].pwm)
+        self.assertEqual(back.steps[-1].pwm, self.start)
+        self.assertEqual(back.steps[0].stage, "rise")
+
+    def test_travel_heights_go_down_from_the_travel_height(self):
+        heights = travel_heights(100.0)
+        self.assertEqual(heights[0], cfg.TRAVEL_Z_MM)
+        self.assertEqual(heights[-1], 100.0)
+        for upper, lower in zip(heights, heights[1:]):
+            self.assertLessEqual(upper - lower, cfg.TRAVEL_Z_STEP_MM + 1e-9)
+        self.assertEqual(travel_heights(cfg.TRAVEL_Z_MM + 20.0), [cfg.TRAVEL_Z_MM + 20.0])
+
+    def test_level_text_reads_like_a_phone_level(self):
+        self.assertEqual(link_level(30.0), "30.0 deg up, outer end away from the base")
+        self.assertEqual(link_level(-20.0), "20.0 deg down, outer end away from the base")
+        self.assertEqual(link_level(120.0), "60.0 deg up, outer end toward the base")
+        text = level_text((0.0, 60.0, -100.0, -60.0, 0.0))
+        self.assertIn("upper arm 60.0 deg up", text)
+        self.assertIn("forearm 40.0 deg down", text)
+        self.assertIn("gripper 10.0 deg from vertical, tip toward the base", text)
+        self.assertIn("gripper vertical", level_text((0.0, 60.0, -100.0, -50.0, 0.0)))
 
     def test_transit_check_rejects_a_low_sweep_over_the_board(self):
         # Straight down with the park roll, which is inside the wrist roll range

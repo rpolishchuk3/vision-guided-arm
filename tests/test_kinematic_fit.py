@@ -18,6 +18,7 @@ from config import vision_config
 from robot import kinematic_correction
 from robot.calibration_poses import (CalibrationPose, check_heights, make_poses, plan_calibration, pose_pitches,
                                      visiting_order)
+from robot.pick_place import step_groups
 from robot.joint_calibration import load_calibrations
 from robot.kinematic_correction import (KinematicCorrection, board_mismatch_message, load_kinematic_correction,
                                         save_kinematic_correction)
@@ -276,32 +277,40 @@ class PosePlanTests(unittest.TestCase):
             poses = make_poses(specs, validation)
             plan, measured = plan_calibration(kinematics, park_pwm(), poses)
             self.assertEqual(len(measured), len(specs))
-            self.assertEqual(plan.steps[0].label, "ready above the board")
+            self.assertEqual(plan.steps[0].stage, "rise")
             self.assertEqual(plan.steps[-1].label, "ready above the board")
             for step in plan.steps:
-                # Wrist roll never moves, and no pose is planned below the minimum height
+                # Wrist roll never moves
                 self.assertEqual(step.pwm[4], park_pwm()[4])
-                self.assertGreaterEqual(step.xyz[2], cal.MIN_POSE_Z_MM - 1e-9)
+                if step.label in measured:
+                    # Measured poses stay high and inside every joint's calibration
+                    self.assertGreaterEqual(step.xyz[2], cal.MIN_POSE_Z_MM - 1e-9)
+                    for index, pulse in enumerate(step.pwm):
+                        self.assertFalse(kinematics.axes[index].calibration.is_extrapolated(pulse))
+            pose_labels = []
+            for group in step_groups(plan.steps):
+                if group[-1].label in measured:
+                    pose_labels.append(group[-1].label)
+            self.assertEqual(sorted(pose_labels), sorted(measured))
 
     def test_low_pose_is_refused(self):
-        low = CalibrationPose("low", (90.0, 90.0, cal.MIN_POSE_Z_MM - 1.0), -90.0, False)
+        low = CalibrationPose("low", (90.0, 90.0, cal.MIN_POSE_Z_MM - 1.0), False)
         with self.assertRaises(PlanError):
             check_heights([low])
 
     def test_visits_from_high_to_low(self):
-        poses = make_poses(((90.0, 90.0, 110.0, -90.0), (30.0, 30.0, 65.0, -90.0), (150.0, 150.0, 100.0, -90.0),
-                            (30.0, 150.0, 80.0, -90.0)), False)
+        poses = make_poses(((90.0, 90.0, 160.0), (30.0, 30.0, 100.0), (150.0, 150.0, 135.0), (30.0, 150.0, 110.0)),
+                           False)
         heights = []
         for pose in visiting_order(poses):
             heights.append(pose.board_xyz[2])
-        self.assertEqual(heights, [110.0, 100.0, 80.0, 65.0])
+        self.assertEqual(heights, [160.0, 135.0, 110.0, 100.0])
 
     def test_pitches_stay_within_the_tilt_limit(self):
-        pitches = pose_pitches(-110.0)
-        self.assertEqual(pitches[0], -110.0)
+        pitches = pose_pitches()
+        self.assertEqual(pitches[0], -90.0)
         for pitch in pitches:
             self.assertLessEqual(abs(pitch + 90.0), cal.MAX_POSE_TILT_DEG + 1e-9)
-            self.assertLessEqual(abs(pitch + 110.0), cal.POSE_PITCH_SEARCH_DEG + 1e-9)
 
 
 if __name__ == "__main__":
