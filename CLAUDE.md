@@ -53,7 +53,7 @@ a gripper camera, MG996 servos everywhere and a C++ firmware, none of which is c
   real arm sits roughly 50 mm below the model. Until the calibration (`scripts/teach_points.py`,
   then `scripts/calibrate_kinematics.py`) is done and checked, `DESCENT_SAFETY_OFFSET_MM` lifts
   every grasp, release and hover, and the demo is run with `--dry-run` or `--hover-only`. It is
-  55, a TEMPORARY EMPIRICAL PATCH (80 minus the 25 mm the arm was too high), not a calibration.
+  100, TEMPORARY while the model has an ~85 mm height gap (taught points, 2026-12-05).
 - Straight down over the middle row only reaches about 120 mm, and the wrist (S4) leaves its
   measured calibration points (above 2420 us) above about 93 mm there.
 - Known hardware issues: the PCA9685 OE pin was floating, SDA/SCL idled at 2.3 V instead of 3.3 V,

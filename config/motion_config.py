@@ -50,11 +50,10 @@ PIECE_TILT_WARN_DEG = 5.0
 # real run scraped the board, and a --hover-only run with 40 mm was still too low. Set to 0 only
 # after scripts/teach_points.py (or calibrate_kinematics.py) has been run and a --hover-only run
 # lands on the cell centres.
-# TEMPORARY EMPIRICAL PATCH, not a calibration: with 80 the real grip point stopped at 38 to 39 mm
-# in a --hover-only run, so this was lowered by 25 mm to bring it to about 13 mm. Above the middle
-# row the hover is limited by reach (about 120 mm straight down), so there it only drops 5 to
-# 10 mm. Remove it once the arm is calibrated.
-DESCENT_SAFETY_OFFSET_MM = 55.0
+# TEMPORARY, while the model puts the real arm about 85 mm lower than planned (taught points of
+# 2026-12-05: model grip point 70 to 100 mm above the ruler height). 55 would have put the row 0
+# hovers at about the table. Remove it once the structural model error is found and calibrated.
+DESCENT_SAFETY_OFFSET_MM = 100.0
 
 # Every descent is at least this long. When the safety offset lifts the grasp close to the hover
 # height, the hover point is raised instead so the final approach is still a vertical descent.

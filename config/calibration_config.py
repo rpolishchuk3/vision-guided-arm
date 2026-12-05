@@ -152,9 +152,10 @@ TEACH_MAX_JOINT_STEP_DEG = 15.0
 # they are reachable. (row, col) as in vision/board.py.
 TEACH_CELLS = ((0, 0), (0, 2), (2, 0), (2, 2), (1, 1), (1, 0), (0, 1), (2, 1), (1, 2))
 
-# Model height of the grip point when the jog moves above the next cell by itself. The model
-# placed the real arm about 50 mm lower than planned, so this is about 40 mm in reality.
-TEACH_APPROACH_Z_MM = 90.0
+# Model height of the grip point when the jog moves above the next cell by itself.
+# TEMPORARY: the model puts the real arm about 85 mm lower than planned, so this is about 45 mm
+# in reality. Lower it once the structural model error is found.
+TEACH_APPROACH_Z_MM = 130.0
 
 # After the space key holds the arm, wait this long for the bridge's reply, which reports the
 # pulses where the joints stopped. The next jog step starts from them.
