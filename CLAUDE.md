@@ -49,9 +49,11 @@ a gripper camera, MG996 servos everywhere and a C++ firmware, none of which is c
 - First real run (pick 1 1): the tip landed about 180 mm out instead of 140 and scraped the board.
   The corrected references explain the sideways part only. A later `--hover-only` run with a
   40 mm offset was still too low (the arm had to be held up) and the gripper visibly tilted.
-  Until the camera calibration (`scripts/calibrate_kinematics.py`) is done and checked,
-  `DESCENT_SAFETY_OFFSET_MM` (80) lifts every grasp, release and hover, and the demo is run with
-  `--dry-run` or `--hover-only`.
+  With an 80 mm offset the real grip point stopped at 38 to 39 mm in a `--hover-only` run, so the
+  real arm sits roughly 50 mm below the model. Until the calibration (`scripts/teach_points.py`,
+  then `scripts/calibrate_kinematics.py`) is done and checked, `DESCENT_SAFETY_OFFSET_MM` lifts
+  every grasp, release and hover, and the demo is run with `--dry-run` or `--hover-only`. It is
+  55, a TEMPORARY EMPIRICAL PATCH (80 minus the 25 mm the arm was too high), not a calibration.
 - Straight down over the middle row only reaches about 120 mm, and the wrist (S4) leaves its
   measured calibration points (above 2420 us) above about 93 mm there.
 - Known hardware issues: the PCA9685 OE pin was floating, SDA/SCL idled at 2.3 V instead of 3.3 V,
@@ -84,6 +86,16 @@ a gripper camera, MG996 servos everywhere and a C++ firmware, none of which is c
 - `scripts/pick_place_demo.py`: runs one pick-and-place with per-step confirmation (`--dry-run`
   offline, `--hover-only` visits the hover points and never descends).
 - `config/motion_config.py`: all pick-and-place and gripper tunables.
+- `scripts/teach_points.py`: the first calibration step. The person jogs the grip point with keys
+  (`robot/jog.py`: 10/5/1 mm steps in x, y, z and pitch, each checked by IK, the table check
+  and a joint-jump limit, space holds) in a camera window, and teaches a cell by typing it and
+  the ruler height when the grip point is over its centre dot. Points are saved to
+  `data/teach_points/`. The maths is in `robot/teach_fit.py`: S1 to S4 offsets and shoulder
+  sag (optionally elbow sag and a board shift) fitted so FK of the pulses lands on the true
+  points, with held-out errors, and the camera effector offset in the tag's axes. Both are
+  offered for saving: `config/kinematic_correction.json` and `config/effector_calibration.json`.
+  `--fit-only DATAFILE` re-fits offline. `Arm.start_move` and `Arm.move_finished` let it keep
+  reading keys during a move.
 - `scripts/calibrate_kinematics.py`: camera calibration of the kinematics from the wrist tag.
   `--list-poses` plans offline, `--fit-only DATAFILE` re-fits saved data, the live run moves the
   arm after one confirmation. Poses are 100 to 160 mm high, reached by staged transits. It holds
@@ -108,6 +120,13 @@ a gripper camera, MG996 servos everywhere and a C++ firmware, none of which is c
 - `vision/`: `markers.py` (ArUco), `board.py` (homography, cells, board_to_arm), `camera.py`
   (camera model, height-aware projection, effector from the wrist tag), `tracker.py` (live
   tracking), `viewer.py` (setup and tracking windows).
+- Effector from the wrist tag: an offset in the tag's own axes turned by the tag's full
+  solvePnP rotation (`EffectorCalibration`, default TAG_TO_EFFECTOR_MM along the gripper), so a
+  tilted gripper no longer puts the cross 50 mm off. The 18 mm tag's tilt is noisy (about 1 to
+  2 degrees per frame, 3 to 6 mm at the effector, and sometimes the mirrored tilt), so the
+  solution beyond `MAX_GRIPPER_TILT_DEG` is rejected and the tracker averages a few frames.
+  A heading-only mode hangs the effector straight below the tag. teach_points fits both and
+  picks the one with the smaller held-out error.
 
 ## Priorities
 
