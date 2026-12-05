@@ -11,17 +11,25 @@ all four board tags with the arm parked, and tag 4 when the arm is above the boa
 
   1. The camera is located from the four board tags, before the arm is connected.
   2. The arm is enabled at the park pose (you confirm the pose), and the whole list of moves is
-     shown. You answer once, then the arm visits every pose. Ctrl+C holds the arm at any time.
-  3. At each pose the arm settles, then tag 4 is averaged over several frames. Every pose is
-     saved to a data file in data/kinematic_calibration/ right away.
-  4. The joint offsets (and, if needed, link lengths) are fitted. Errors per pose before and
-     after are printed. You decide whether to save config/kinematic_correction.json.
+     shown, one line per segment. You answer once, then the arm visits every pose by staged
+     transits (straight up, across, straight down). Ctrl+C holds the arm at any time.
+  3. At each pose the arm settles, then tag 4 is averaged over several frames: its position and
+     its tilt, which gives the gripper pitch. Every pose is saved to a data file in
+     data/kinematic_calibration/ right away. The arm holds and asks before going on when a pose
+     is measured much lower than predicted, or when the grip point is measured below
+     MIN_MEASURED_GRIP_Z_MM.
+  4. The joint offsets, link lengths and sag are fitted. Errors per pose before and after are
+     printed. You decide whether to save config/kinematic_correction.json.
   5. Optionally, 4 other poses check the fit with the corrected model.
+  6. Optionally, back to park by a staged transit, then PWM off.
 
 --fit-only repeats steps 4 and 5 offline on a saved data file (5 only if it has check poses).
 The upper arm and forearm lengths are fitted along with the offsets. A wrong link length hardly
 shows in the tag error (the tag is 159 mm from the grip point, on the other side of the wrist)
 but moves the grip point by several mm, so --offsets-only should only be used for comparison.
+Sag (shoulder and elbow drooping more the further the arm reaches) is fitted too, because in
+simulation an unfitted sag of 3 to 4 degrees per 100 mm left 9 to 23 mm at the cells while the
+tag errors still looked small. --no-sag turns it off. --no-tilt ignores the measured tag tilt.
 --fixed-board keeps BOARD_CENTER_ARM_MM as it is instead of fitting a shift of the board.
 """
 
@@ -43,10 +51,11 @@ from robot.joint_calibration import load_calibrations
 from robot.kinematic_correction import (CORRECTION_PATH, KinematicCorrection, saved_correction_or_none,
                                         save_kinematic_correction)
 from robot.kinematic_fit import (FitProblem, PoseMeasurement, average_samples, current_board_placement,
-                                 errors_with_correction, fit_correction, load_run, rms_height, rms_xy, save_run,
-                                 tag_center_pixel)
+                                 errors_with_correction, fit_correction, load_run, measured_pitch_deg, rms_height,
+                                 rms_pitch, rms_xy, save_run, tag_center_pixel)
 from robot.kinematics import ArmKinematics
-from robot.pick_place import PlanError, describe_waypoint, offline_kinematics, park_pwm
+from robot.pick_place import (PlanError, describe_waypoint, execute, offline_kinematics, park_pwm, plan_park_return,
+                              step_groups)
 
 
 REPOSITORY = Path(__file__).resolve().parents[1]
@@ -67,6 +76,8 @@ def parse_arguments(argv):
     parser.add_argument("--offsets-only", action="store_true",
                         help="fit only the joint offsets (and board), not the link lengths")
     parser.add_argument("--fixed-board", action="store_true", help="keep BOARD_CENTER_ARM_MM, do not fit it")
+    parser.add_argument("--no-sag", action="store_true", help="do not fit shoulder and elbow sag")
+    parser.add_argument("--no-tilt", action="store_true", help="ignore the measured tag tilt in the fit")
     return parser.parse_args(argv)
 
 
@@ -92,40 +103,60 @@ def raw_angles(measurements):
 
 
 def raw_error(measurement, camera, placement):
-    """Predicted minus measured tag position of one pose with the measured model, in mm."""
+    """Predicted minus measured tag position (mm) and gripper pitch (degrees, or None) of one
+    pose with the measured model."""
 
     problem = FitProblem([measurement], raw_angles([measurement]), camera, placement, False, False)
-    return problem.pose_errors([0.0, 0.0, 0.0, 0.0])[0]
+    zeros = [0.0, 0.0, 0.0, 0.0]
+    return problem.pose_errors(zeros)[0], problem.pitch_errors(zeros)[0]
 
 
 # Step 1: printing plans and results
 
 def print_plan(title, plan):
+    """One line per segment. A transit has many short steps, only where it ends is shown."""
+
     print(title)
-    for number, step in enumerate(plan.steps, 1):
-        print("  {:2d}. {}".format(number, describe_waypoint(step)))
+    for number, group in enumerate(step_groups(plan.steps), 1):
+        if len(group) == 1:
+            count = ""
+        else:
+            count = " ({} steps, ends at)".format(len(group))
+        print("  {:2d}.{} {}".format(number, count, describe_waypoint(group[-1])))
     if plan.warnings:
         print("Watch for:")
         for warning in plan.warnings:
             print("  - " + warning)
 
 
+def pitch_text(error):
+    if error is None:
+        return "    -"
+    return "{:5.1f}".format(error)
+
+
 def print_errors(labels, columns):
-    """Table of per-pose errors. columns is a list of (heading, list of (dx, dy, dz))."""
+    """Table of per-pose errors. columns is a list of (heading, list of (dx, dy, dz), list of
+    pitch errors or None)."""
 
     header = "  {:<18}".format("pose")
-    for heading, errors in columns:
-        header = header + " | {:^23}".format(heading + " dx dy dz")
+    for heading, errors, pitches in columns:
+        header = header + " | {:^29}".format(heading + " dx dy dz dpitch")
     print(header)
     for index, label in enumerate(labels):
         line = "  {:<18}".format(label)
-        for heading, errors in columns:
+        for heading, errors, pitches in columns:
             dx, dy, dz = errors[index]
-            line = line + " | {:7.1f} {:7.1f} {:7.1f}".format(dx, dy, dz)
+            line = line + " | {:7.1f} {:7.1f} {:7.1f} {}".format(dx, dy, dz, pitch_text(pitches[index]))
         print(line)
-    for heading, errors in columns:
-        print("  {}: RMS across the table {:.1f} mm, RMS height {:.1f} mm".format(
-            heading, rms_xy(errors), rms_height(errors)))
+    for heading, errors, pitches in columns:
+        pitch_rms = rms_pitch(pitches)
+        if pitch_rms is None:
+            pitch_part = ""
+        else:
+            pitch_part = ", RMS pitch {:.1f} deg".format(pitch_rms)
+        print("  {}: RMS across the table {:.1f} mm, RMS height {:.1f} mm{}".format(
+            heading, rms_xy(errors), rms_height(errors), pitch_part))
 
 
 def print_fit(result, labels):
@@ -134,6 +165,8 @@ def print_fit(result, labels):
     for name, value, error in zip(result.names, result.values, result.std_errors):
         if "offset" in name:
             unit = "deg"
+        elif "sag" in name:
+            unit = "deg per 100 mm of reach"
         else:
             unit = "mm"
         print("  {:<16} {:+7.2f} +- {:5.2f} {}".format(name, value, error, unit))
@@ -146,8 +179,9 @@ def print_fit(result, labels):
               "uncertain.".format(first, second, correlation))
 
     print()
-    print("Error per pose, predicted minus measured tag position (mm):")
-    print_errors(labels, [("before", result.errors_before), ("after", result.errors_after)])
+    print("Error per pose, predicted minus measured tag position (mm) and gripper pitch (deg):")
+    print_errors(labels, [("before", result.errors_before, result.pitch_errors_before),
+                          ("after", result.errors_after, result.pitch_errors_after)])
 
 
 def print_tag_noise(measurements):
@@ -163,6 +197,14 @@ def print_tag_noise(measurements):
     mean_xy = total_xy / len(measurements)
     mean_height = total_height / len(measurements)
     print("Tag scatter within a pose: {:.2f} mm across the table, {:.2f} mm in height.".format(mean_xy, mean_height))
+    tilt_total = 0.0
+    tilt_count = 0
+    for measurement in measurements:
+        if measurement.axis_spread_deg is not None:
+            tilt_total = tilt_total + measurement.axis_spread_deg
+            tilt_count = tilt_count + 1
+    if tilt_count > 0:
+        print("Tag tilt scatter within a pose: {:.1f} deg.".format(tilt_total / tilt_count))
     if mean_height > cal.HEIGHT_SPREAD_WARN_MM:
         print("The height scatters a lot. Its noise shrinks with the tag's size in the image, so a 36 mm tag "
               "instead of 18 mm would roughly halve it. Update GRIPPER_TAG_MM and TAG_ABOVE_WRIST_MM after.")
@@ -180,7 +222,9 @@ def fit(camera, placement, measurements, arguments):
     angles = raw_angles(used)
     fit_links = not arguments.offsets_only
     fit_board = not arguments.fixed_board
-    result = fit_correction(used, angles, camera, placement, fit_links, fit_board)
+    fit_sag = not arguments.no_sag
+    use_tilt = not arguments.no_tilt
+    result = fit_correction(used, angles, camera, placement, fit_links, fit_board, fit_sag, use_tilt)
 
     labels = []
     for measurement in used:
@@ -192,7 +236,8 @@ def fit(camera, placement, measurements, arguments):
 
 def make_correction(result, data_file):
     return KinematicCorrection(result.offsets_deg, result.links_mm, result.board_center_arm_mm,
-                               rms_xy(result.errors_before), rms_xy(result.errors_after), str(data_file))
+                               rms_xy(result.errors_before), rms_xy(result.errors_after), str(data_file),
+                               result.sag_deg_per_100mm)
 
 
 def offer_save(correction):
@@ -222,16 +267,16 @@ def report_validation(camera, placement, measurements, correction):
         return
 
     angles = raw_angles(checks)
-    without = errors_with_correction(checks, angles, camera, placement,
-                                     KinematicCorrection((0.0,) * 5, (geom.UPPER_ARM_MM, geom.FOREARM_MM,
-                                                                      geom.TOOL_MM), placement.center_arm_mm))
-    with_fit = errors_with_correction(checks, angles, camera, placement, correction)
+    measured_model = KinematicCorrection((0.0,) * 5, (geom.UPPER_ARM_MM, geom.FOREARM_MM, geom.TOOL_MM),
+                                         placement.center_arm_mm)
+    without, without_pitch = errors_with_correction(checks, angles, camera, placement, measured_model)
+    with_fit, with_fit_pitch = errors_with_correction(checks, angles, camera, placement, correction)
     labels = []
     for measurement in checks:
         labels.append(measurement.label)
     print()
-    print("Check poses, not used in the fit, predicted minus measured (mm):")
-    print_errors(labels, [("measured model", without), ("corrected", with_fit)])
+    print("Check poses, not used in the fit, predicted minus measured (mm, deg):")
+    print_errors(labels, [("measured model", without, without_pitch), ("corrected", with_fit, with_fit_pitch)])
 
 
 # Step 3: measuring with the camera
@@ -287,7 +332,7 @@ class TagMeter:
     def measure(self, label, pwm, validation):
         """Average tag 4 over several frames. Returns a PoseMeasurement, or None if it was not seen enough."""
 
-        from vision.camera import gripper_tag_position
+        from vision.camera import gripper_tag_pose
 
         # Cameras buffer a few frames, so throw away the ones taken while the arm was moving
         for frame_number in range(cal.FLUSH_FRAMES):
@@ -302,21 +347,48 @@ class TagMeter:
             corners = self.tracker.gripper_tag
             if corners is None:
                 continue
-            position = gripper_tag_position(self.camera, corners)
-            if position is None:
+            pose = gripper_tag_pose(self.camera, corners)
+            if pose is None:
                 continue
+            position, direction = pose
             height = self.camera.up_sign * float(position[2][0])
             u, v = tag_center_pixel(corners)
-            samples.append((float(position[0][0]), float(position[1][0]), height, u, v))
+            samples.append((float(position[0][0]), float(position[1][0]), height, u, v,
+                            direction[0], direction[1], direction[2]))
 
         averaged = average_samples(samples)
         if averaged is None or averaged.kept < cal.MIN_SAMPLES_PER_POSE:
             return None
         return PoseMeasurement(label, tuple(pwm), averaged.board_mm, averaged.pixel, averaged.spread_mm,
-                               averaged.kept, validation)
+                               averaged.kept, validation, averaged.axis, averaged.axis_spread_deg)
 
     def close(self):
         self.source.close()
+
+
+def measured_grip_height(measurement, planned_pitch):
+    """Grip point height estimated from the measured tag: TAG_ABOVE_WRIST_MM plus TOOL_MM further
+    along the gripper. Uses the measured tilt, or the planned pitch when there is none."""
+
+    if measurement.tag_axis is not None:
+        down = measurement.tag_axis[2]
+    else:
+        down = math.sin(math.radians(planned_pitch))
+    return measurement.tag_board_mm[2] + (cal.TAG_ABOVE_WRIST_MM + geom.TOOL_MM) * down
+
+
+def return_to_park(arm):
+    """Staged transit back to the park pulses, then the firmware park, which disables PWM."""
+
+    plan = plan_park_return(arm.kinematics, arm.joint_pwm())
+    print_plan("Back to park:", plan)
+    if not ask_yes("Run these {} moves?".format(len(plan.steps))):
+        print("The arm holds where it is.")
+        return
+    for step in plan.steps:
+        print(describe_waypoint(step))
+    execute(arm, plan)
+    arm.park()
 
 
 def run_poses(arm, meter, plan, measured, measurements, placement, data_file, created):
@@ -338,12 +410,20 @@ def run_poses(arm, meter, plan, measured, measurements, placement, data_file, cr
         measurements.append(measurement)
         save_run(data_file, meter.camera, placement, measurements, created)
 
-        dx, dy, dz = raw_error(measurement, meter.camera, placement)
+        errors, pitch_error = raw_error(measurement, meter.camera, placement)
+        dx, dy, dz = errors
         print("  tag at board ({:.1f}, {:.1f}) mm, height {:.1f} mm, from {} samples, scatter {:.1f} {:.1f} {:.1f} mm"
               .format(measurement.tag_board_mm[0], measurement.tag_board_mm[1], measurement.tag_board_mm[2],
                       measurement.samples, measurement.spread_mm[0], measurement.spread_mm[1],
                       measurement.spread_mm[2]))
-        print("  measured model error (predicted minus measured): dx {:.1f}  dy {:.1f}  dz {:.1f} mm".format(dx, dy, dz))
+        if pitch_error is None:
+            pitch_part = ""
+        else:
+            measured_pitch = measured_pitch_deg(measurement, placement, raw_angles([measurement])[0][0])
+            pitch_part = ", gripper pitch measured {:.1f} deg (planned {:.1f}), model error {:.1f} deg".format(
+                measured_pitch, step.pitch_deg, pitch_error)
+        print("  measured model error (predicted minus measured): dx {:.1f}  dy {:.1f}  dz {:.1f} mm{}".format(
+            dx, dy, dz, pitch_part))
 
         # A pose much lower than predicted means later, lower poses could come close to the handles
         if dz > cal.STOP_LOW_BY_MM:
@@ -351,6 +431,14 @@ def run_poses(arm, meter, plan, measured, measurements, placement, data_file, cr
             if not ask_yes("  The tag is {:.0f} mm lower than predicted. Go on to the next poses?".format(dz)):
                 raise CalibrationError("Stopped after {}, which was {:.0f} mm lower than predicted.".format(
                     step.label, dz))
+
+        # The grip point is below the tag along the gripper: use the measured tilt when there is one
+        grip_z = measured_grip_height(measurement, step.pitch_deg)
+        if grip_z < cal.MIN_MEASURED_GRIP_Z_MM:
+            arm.hold()
+            if not ask_yes("  The grip point is measured at about {:.0f} mm above the table. Go on?".format(grip_z)):
+                raise CalibrationError("Stopped after {}, with the grip point measured at {:.0f} mm.".format(
+                    step.label, grip_z))
 
 
 def run_live(arguments):
@@ -409,8 +497,8 @@ def run_live(arguments):
                 report_validation(meter.camera, placement, measurements, fitted)
 
         print()
-        if ask_yes("Park and disable PWM?"):
-            arm.park()
+        if ask_yes("Go back to park and disable PWM?"):
+            return_to_park(arm)
         print("Raw data: {}".format(data_file))
         return 0
     except (PlanError, CalibrationError, ArmError) as exc:

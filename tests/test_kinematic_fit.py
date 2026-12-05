@@ -8,6 +8,7 @@ import tempfile
 from unittest import mock
 import unittest
 
+import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -24,8 +25,9 @@ from robot.kinematic_correction import (KinematicCorrection, board_mismatch_mess
                                         save_kinematic_correction)
 from robot.kinematic_fit import (BoardPlacement, PoseMeasurement, average_samples, board_point_to_arm,
                                  current_board_placement, errors_with_correction, fit_correction, load_run,
-                                 predict_tag, rms_height, rms_xy, save_run, tag_center_pixel)
-from robot.kinematics import LINKS, ArmKinematics, forward_kinematics
+                                 measured_pitch_deg, predict_tag, rms_height, rms_pitch, rms_xy, save_run,
+                                 tag_center_pixel)
+from robot.kinematics import LINKS, ArmKinematics, commanded_from_real, forward_kinematics, real_from_commanded
 from robot.pick_place import PlanError, offline_kinematics, park_pwm, read_servo_config
 from vision.camera import CameraModel, project_board_point
 
@@ -67,9 +69,10 @@ def open_raw_kinematics():
     return ArmKinematics(load_calibrations(), limits)
 
 
-def simulate(true_offsets, true_links, board_shift):
-    """Measurements of the configured fit poses on an arm whose real offsets, links and board
-    placement differ from the model. Returns (camera, placement, measurements, raw angles)."""
+def simulate(true_offsets, true_links, board_shift, true_sag=(0.0, 0.0), with_tilt=True):
+    """Measurements of the configured fit poses on an arm whose real offsets, links, sag and board
+    placement differ from the model, without noise. Returns (camera, placement, measurements,
+    raw angles)."""
 
     camera = make_camera()
     placement = current_board_placement()
@@ -84,14 +87,25 @@ def simulate(true_offsets, true_links, board_shift):
         if step.label not in measured:
             continue
         raw = raw_kinematics.pwm_to_angles(step.pwm)
-        true_angles = []
+        commanded = []
         for angle, offset in zip(raw, tuple(true_offsets) + (0.0,)):
-            true_angles.append(angle + offset)
+            commanded.append(angle + offset)
+        true_angles = real_from_commanded(commanded, true_sag, true_links)
         tag = predict_tag(true_angles, true_links)
         board_x, board_y = arm_point_to_board(true_placement, tag[0], tag[1])
         pixel = project_board_point(camera, board_x, board_y, tag[2])
+
+        # Gripper direction as the tag's tilt shows it, turned into board axes
+        tag_axis = None
+        if with_tilt:
+            pitch = math.radians(true_angles[1] + true_angles[2] + true_angles[3])
+            yaw = math.radians(true_angles[0])
+            arm_axis = (math.cos(pitch) * math.cos(yaw), math.cos(pitch) * math.sin(yaw), math.sin(pitch))
+            tag_axis = (arm_axis[0] * true_placement.x_in_arm[0] + arm_axis[1] * true_placement.x_in_arm[1],
+                        arm_axis[0] * true_placement.y_in_arm[0] + arm_axis[1] * true_placement.y_in_arm[1],
+                        arm_axis[2])
         measurements.append(PoseMeasurement(step.label, step.pwm, (board_x, board_y, tag[2]), pixel,
-                                            (0.1, 0.1, 1.0), 20))
+                                            (0.1, 0.1, 1.0), 20, False, tag_axis, 1.0))
         raw_angles.append(raw)
     return camera, placement, measurements, raw_angles
 
@@ -138,10 +152,42 @@ class CorrectionInKinematicsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "correction.json"
             saved = KinematicCorrection((1.0, 2.0, 3.0, 4.0, 0.0), (111.0, 99.0, 105.0), (151.0, -2.0), 9.5, 0.4,
-                                        "run.json")
+                                        "run.json", (2.5, 1.0))
             save_kinematic_correction(saved, path)
             self.assertEqual(load_kinematic_correction(path), saved)
             self.assertIsNone(load_kinematic_correction(Path(folder) / "missing.json"))
+
+    def test_sag_round_trip_and_droop(self):
+        sag = (3.0, 2.0)
+        real = (5.0, 40.0, -70.0, -60.0, -50.0)
+        commanded = commanded_from_real(real, sag)
+        # Told higher than where it ends up, by more at the shoulder for this reach
+        self.assertGreater(commanded[1], real[1])
+        self.assertGreater(commanded[2], real[2])
+        back = real_from_commanded(commanded, sag)
+        for value, reference in zip(back, real):
+            self.assertAlmostEqual(value, reference, places=7)
+        self.assertEqual(commanded_from_real(real, (0.0, 0.0)), real)
+
+    def test_kinematics_with_sag_reaches_its_ik_targets(self):
+        sagging = KinematicCorrection((0.0,) * 5, LINKS, (150.0, 0.0), sag_deg_per_100mm=(3.0, 2.0))
+        plain = ArmKinematics(self.calibrations, self.limits)
+        corrected = ArmKinematics(self.calibrations, self.limits, sagging)
+        pwm = (1400, 1100, 2100, 2300, 1400)
+        # The same pulses end up lower on an arm that sags
+        self.assertLess(corrected.forward_pwm(pwm).tcp[2], plain.forward_pwm(pwm).tcp[2] - 3.0)
+        self.assertEqual(corrected.angles_to_pwm(corrected.pwm_to_angles(pwm)), pwm)
+        solution = corrected.inverse_kinematics(160.0, 20.0, 60.0, -90.0, None,
+                                                current=corrected.pwm_to_angles(pwm))[0]
+        reached = corrected.forward_pwm(solution.pwm).tcp
+        self.assertLess(abs(reached[2] - 60.0), 1.0)
+
+    def test_old_correction_file_without_sag_loads(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "correction.json"
+            path.write_text('{"version": 1, "joint_offsets_deg": [0, 0, 0, 0, 0], "links_mm": [110, 100, 113], '
+                            '"board_center_arm_mm": [150, 0]}')
+            self.assertEqual(load_kinematic_correction(path).sag_deg_per_100mm, (0.0, 0.0))
 
     def test_board_mismatch_warning(self):
         matching = KinematicCorrection((0.0,) * 5, LINKS, tuple(vision_config.BOARD_CENTER_ARM_MM))
@@ -193,6 +239,28 @@ class TagMathsTests(unittest.TestCase):
         self.assertAlmostEqual(averaged.board_mm[0], 50.45, places=6)
         self.assertAlmostEqual(averaged.board_mm[2], 100.0, places=6)
         self.assertIsNone(average_samples([]))
+
+    def test_average_drops_mirrored_tilts(self):
+        samples = []
+        for index in range(9):
+            samples.append((50.0, 60.0, 100.0, 300.0, 200.0, 0.0, 0.17, -0.985))
+        # One frame with the mirrored tilt, which a small tag seen face on sometimes gives
+        samples.append((50.0, 60.0, 100.0, 300.0, 200.0, 0.0, -0.17, -0.985))
+        averaged = average_samples(samples)
+        self.assertEqual(averaged.kept, 9)
+        self.assertAlmostEqual(averaged.axis[1], 0.17 / math.sqrt(0.17**2 + 0.985**2), places=6)
+        self.assertLess(averaged.axis_spread_deg, 0.01)
+
+    def test_measured_pitch_from_the_tag_tilt(self):
+        placement = current_board_placement()
+        straight = PoseMeasurement("p", (0,) * 5, (0.0, 0.0, 0.0), None, (0.0, 0.0, 0.0), 1, False, (0.0, 0.0, -1.0))
+        self.assertAlmostEqual(measured_pitch_deg(straight, placement, 0.0), -90.0)
+        # Board y points toward the base, so a gripper tip leaning toward board -y leans away from the base
+        away = PoseMeasurement("p", (0,) * 5, (0.0, 0.0, 0.0), None, (0.0, 0.0, 0.0), 1, False,
+                               (0.0, -math.sin(math.radians(20.0)), -math.cos(math.radians(20.0))))
+        self.assertAlmostEqual(measured_pitch_deg(away, placement, 0.0), -70.0)
+        none = PoseMeasurement("p", (0,) * 5, (0.0, 0.0, 0.0), None, (0.0, 0.0, 0.0), 1)
+        self.assertIsNone(measured_pitch_deg(none, placement, 0.0))
 
     def test_board_point_to_arm_matches_the_vision_code(self):
         from vision.board import board_to_arm
@@ -246,8 +314,31 @@ class FitTests(unittest.TestCase):
         self.assertLess(rms_xy(result.errors_after), 0.2)
 
         correction = KinematicCorrection(result.offsets_deg, result.links_mm, result.board_center_arm_mm)
-        errors = errors_with_correction(measurements[-2:], raw[-2:], camera, placement, correction)
+        errors, pitch_errors = errors_with_correction(measurements[-2:], raw[-2:], camera, placement, correction)
         self.assertLess(rms_xy(errors), 0.5)
+        self.assertLess(rms_pitch(pitch_errors), 0.5)
+
+    def test_recovers_shoulder_sag(self):
+        camera, placement, measurements, raw = simulate((1.0, -3.0, 2.0, 1.0), LINKS, (0.0, 0.0), (3.0, 0.0))
+        without = fit_correction(measurements, raw, camera, placement, fit_links=False)
+        with_sag = fit_correction(measurements, raw, camera, placement, fit_links=False, fit_sag=True)
+        self.assertIn("shoulder sag", with_sag.names)
+        self.assertAlmostEqual(with_sag.sag_deg_per_100mm[0], 3.0, delta=0.5)
+        self.assertLess(rms_xy(with_sag.errors_after), rms_xy(without.errors_after))
+        self.assertLess(rms_pitch(with_sag.pitch_errors_after), 0.3)
+
+    def test_tilt_pins_down_the_wrist_offset(self):
+        offsets = (0.0, 0.0, 0.0, 6.0)
+        camera, placement, measurements, raw = simulate(offsets, LINKS, (0.0, 0.0))
+        result = fit_correction(measurements, raw, camera, placement, fit_links=False)
+        self.assertAlmostEqual(result.offsets_deg[3], 6.0, delta=0.3)
+        self.assertGreater(abs(result.pitch_errors_before[0]), 5.0)
+        self.assertLess(rms_pitch(result.pitch_errors_after), 0.2)
+
+        # Without tilt the poses carry no pitch information, so the pitch errors are all None
+        camera, placement, plain, raw = simulate(offsets, LINKS, (0.0, 0.0), with_tilt=False)
+        result = fit_correction(plain, raw, camera, placement, fit_links=False)
+        self.assertIsNone(rms_pitch(result.pitch_errors_after))
 
     def test_too_few_poses_is_refused(self):
         camera, placement, measurements, raw = simulate((0.0, 0.0, 0.0, 0.0), LINKS, (0.0, 0.0))
@@ -367,3 +458,45 @@ class TagMeterTests(unittest.TestCase):
         from vision.camera import point_below
         board_x, board_y = point_below(meter.camera, measurement.pixel[0], measurement.pixel[1], tag_height)
         self.assertLess(math.sqrt((board_x - tag_x)**2 + (board_y - tag_y)**2), 1.0)
+
+        # A flat tag means the gripper points straight down
+        self.assertLess(math.degrees(math.acos(-measurement.tag_axis[2])), 3.0)
+
+    def test_measures_the_tilt_of_a_rendered_tilted_tag(self):
+        from test_vision import Scene
+        from vision import board as board_geometry
+        from vision.camera import estimate_camera, gripper_tag_pose
+        from vision.markers import board_tags_only, create_detector, detect_tags
+        from config import vision_config as vcfg
+
+        scene = Scene()
+        empty = scene.render()
+        detector = create_detector()
+        board_tags = board_tags_only(detect_tags(detector, empty))
+        layout = board_geometry.compute_layout(board_tags, scene.grid_corner_clicks())
+        camera = estimate_camera(board_tags, layout, empty.shape[1], empty.shape[0])
+
+        # Tag 150 mm up, its face turned 25 degrees about the board x axis. Scene z points into
+        # the table, so heights are negative z.
+        tilt = math.radians(25.0)
+        flat = scene.square(90.0, 90.0, 0.0, vcfg.GRIPPER_TAG_MM)
+        corners = []
+        for corner in flat:
+            dx = corner[0] - 90.0
+            dy = corner[1] - 90.0
+            corners.append([90.0 + dx, 90.0 + dy * math.cos(tilt), -150.0 + dy * math.sin(tilt)])
+        image = cv2.cvtColor(empty, cv2.COLOR_BGR2GRAY)
+        scene.paste(image, scene.tag_image(vcfg.GRIPPER_TAG_ID), corners)
+        tags = detect_tags(detector, cv2.cvtColor(image, cv2.COLOR_GRAY2BGR))
+        center, direction = gripper_tag_pose(camera, tags[vcfg.GRIPPER_TAG_ID])
+
+        # Expected: opposite to the face normal that points up at the camera, as (board x, board y, up)
+        edge_x = np.array(corners[1]) - np.array(corners[0])
+        edge_y = np.array(corners[3]) - np.array(corners[0])
+        normal = np.cross(edge_x, edge_y)
+        normal = normal / np.linalg.norm(normal)
+        if normal[2] > 0:
+            normal = -normal
+        expected = (-normal[0], -normal[1], normal[2])
+        cosine = direction[0] * expected[0] + direction[1] * expected[1] + direction[2] * expected[2]
+        self.assertLess(math.degrees(math.acos(min(1.0, cosine))), 4.0)

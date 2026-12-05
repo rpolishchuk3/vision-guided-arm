@@ -10,6 +10,7 @@ from .joint_calibration import JointCalibration
 
 EPS_MM = 1e-8
 EPS_DEG = 1e-8
+SAG_ITERATIONS = 30
 LINKS = (geom.UPPER_ARM_MM, geom.FOREARM_MM, geom.TOOL_MM)
 
 
@@ -62,6 +63,50 @@ def forward_kinematics(angles_deg, links=LINKS):
     return Pose(joints['TCP'], pitch, a5, joints)
 
 
+def sag_levers(angles_deg, links=LINKS):
+    """Horizontal distance (mm) from the shoulder axis and from the elbow axis out to the wrist
+    axis. Gravity on the forearm, wrist servos and gripper turns each joint by a torque that
+    grows with this distance, so a servo that gives a little under load sags in proportion."""
+
+    upper = links[0]
+    forearm = links[1]
+    shoulder = math.radians(angles_deg[1])
+    elbow_out = forearm * math.cos(math.radians(angles_deg[1] + angles_deg[2]))
+    return upper * math.cos(shoulder) + elbow_out, elbow_out
+
+
+def commanded_from_real(angles_deg, sag, links=LINKS):
+    """Angles the servos must be told so the joints end up at angles_deg after sagging.
+    sag is (shoulder, elbow) in degrees of droop per 100 mm of lever."""
+
+    if sag[0] == 0.0 and sag[1] == 0.0:
+        return tuple(angles_deg)
+    shoulder_lever, elbow_lever = sag_levers(angles_deg, links)
+    commanded = list(angles_deg)
+    commanded[1] = angles_deg[1] + sag[0] * shoulder_lever / 100.0
+    commanded[2] = angles_deg[2] + sag[1] * elbow_lever / 100.0
+    return tuple(commanded)
+
+
+def real_from_commanded(commanded_deg, sag, links=LINKS):
+    """Angles the joints reach when told commanded_deg and sagging under gravity. The sag depends
+    on the pose it ends in, so this repeats the correction until it settles."""
+
+    if sag[0] == 0.0 and sag[1] == 0.0:
+        return tuple(commanded_deg)
+    real = list(commanded_deg)
+    for iteration in range(SAG_ITERATIONS):
+        shoulder_lever, elbow_lever = sag_levers(real, links)
+        shoulder = commanded_deg[1] - sag[0] * shoulder_lever / 100.0
+        elbow = commanded_deg[2] - sag[1] * elbow_lever / 100.0
+        change = abs(shoulder - real[1]) + abs(elbow - real[2])
+        real[1] = shoulder
+        real[2] = elbow
+        if change < EPS_DEG:
+            break
+    return tuple(real)
+
+
 def _clamp(value, lo, hi):
     return min(hi, max(lo, value))
 
@@ -79,15 +124,19 @@ class ArmKinematics:
 
     correction is an optional robot.kinematic_correction.KinematicCorrection fitted from camera
     measurements. Its joint offsets are added to the angles the calibration curves give, and its
-    link lengths replace the measured ones. Without it the model is exactly the measured one."""
+    link lengths replace the measured ones. Its sag lowers the shoulder and elbow in proportion to
+    how far the wrist reaches out (see real_from_commanded). Angles in and out of this class are
+    the real ones, after sagging. Without a correction the model is exactly the measured one."""
 
     def __init__(self, calibrations, servo_limits, correction=None):
         self.correction = correction
         self.offsets = (0.0,) * len(geom.JOINTS)
         self.links = LINKS
+        self.sag = (0.0, 0.0)
         if correction is not None:
             self.offsets = tuple(correction.joint_offsets_deg)
             self.links = tuple(correction.links_mm)
+            self.sag = tuple(correction.sag_deg_per_100mm)
         self.axes = []
         for i in geom.JOINTS:
             calibration = calibrations.get(i)
@@ -121,11 +170,14 @@ class ArmKinematics:
             if not lo <= pulse <= hi:
                 raise ValueError(f'S{i} PWM must be in its calibrated range {lo}–{hi} µs.')
             angles.append(axis.direction * (axis.calibration.pwm_to_angle(pulse) - axis.reference) + offset)
-        return tuple(angles)
+        # The joints end up lower than commanded when the arm sags under its own weight
+        return real_from_commanded(angles, self.sag, self.links)
 
     def angles_to_pwm(self, angles_deg):
+        # Command a little higher, so the joints sag down onto the requested angles
+        commanded = commanded_from_real(_joint_values(angles_deg), self.sag, self.links)
         pwm = []
-        for i, corrected, axis, offset in zip(geom.JOINTS, _joint_values(angles_deg), self.axes, self.offsets):
+        for i, corrected, axis, offset in zip(geom.JOINTS, commanded, self.axes, self.offsets):
             # Remove the fitted offset to get the angle the calibration curve describes
             angle = corrected - offset
             lo, hi = axis.pwm_limits
@@ -193,7 +245,11 @@ class ArmKinematics:
                                                          _equivalents(s3, elbow_limits),
                                                          _equivalents(s4, wrist_limits), rolls):
                     angles = (base, s2_eq, s3_eq, s4_eq, roll)
-                    pwm = self.angles_to_pwm(angles)
+                    try:
+                        pwm = self.angles_to_pwm(angles)
+                    except ValueError:
+                        # With sag the commanded angle can fall outside the servo range
+                        continue
                     solutions.setdefault(pwm, IKSolution(angles, pwm, 'singular' if singular else label))
         if not solutions:
             raise ValueError('No IK solution within the calibrated servo limits at this pitch and roll.')

@@ -47,10 +47,13 @@ a gripper camera, MG996 servos everywhere and a C++ firmware, none of which is c
   degrees of tilt. The far row is near full extension. The planner tilts as needed, and raises the
   release when the piece hangs tilted.
 - First real run (pick 1 1): the tip landed about 180 mm out instead of 140 and scraped the board.
-  The corrected references explain the sideways part only. Until the camera calibration
-  (`scripts/calibrate_kinematics.py`) is done and checked,
-  `DESCENT_SAFETY_OFFSET_MM` (40) lifts every grasp and release, and the demo is run with
+  The corrected references explain the sideways part only. A later `--hover-only` run with a
+  40 mm offset was still too low (the arm had to be held up) and the gripper visibly tilted.
+  Until the camera calibration (`scripts/calibrate_kinematics.py`) is done and checked,
+  `DESCENT_SAFETY_OFFSET_MM` (80) lifts every grasp, release and hover, and the demo is run with
   `--dry-run` or `--hover-only`.
+- Straight down over the middle row only reaches about 120 mm, and the wrist (S4) leaves its
+  measured calibration points (above 2420 us) above about 93 mm there.
 - Known hardware issues: the PCA9685 OE pin was floating, SDA/SCL idled at 2.3 V instead of 3.3 V,
   and the board had acid flux on it. Random servo motion or `OSError ENODEV` means suspect hardware
   before software, and say so.
@@ -71,24 +74,37 @@ a gripper camera, MG996 servos everywhere and a C++ firmware, none of which is c
 - `robot/arm.py`: blocking `Arm` wrapper around the client for scripts: enable, `move_joints`,
   `move_to`, `grip`, `release`, `park`.
 - `robot/pick_place.py`: plans a whole pick-and-place before moving. Vertical descents from a hover
-  point, pitch as close to -90 as reachable, transit height kept over the board.
+  point, pitch as close to -90 as reachable. Every other move is a staged transit: straight up to
+  `TRAVEL_Z_MM` (150, lower if it does not fit), across around the base axis, straight down, in
+  10 mm Cartesian steps with IK at each, because one joint-space move dips in the middle. The
+  gripper tilts gradually toward a pitch that keeps every joint inside its measured calibration.
+  Every waypoint prints the planned upper arm and forearm angles from horizontal and the gripper
+  angle from vertical (`level_text`), to check with a phone level. `plan_park_return` brings the
+  arm back to the park pulses the same way before the firmware park.
 - `scripts/pick_place_demo.py`: runs one pick-and-place with per-step confirmation (`--dry-run`
   offline, `--hover-only` visits the hover points and never descends).
 - `config/motion_config.py`: all pick-and-place and gripper tunables.
 - `scripts/calibrate_kinematics.py`: camera calibration of the kinematics from the wrist tag.
   `--list-poses` plans offline, `--fit-only DATAFILE` re-fits saved data, the live run moves the
-  arm after one confirmation. Settings in `config/calibration_config.py`. The maths is in
-  `robot/kinematic_fit.py` (tag prediction, Levenberg-Marquardt fit of S1 to S4 offsets, upper arm
-  and forearm lengths and a board shift, with priors), the poses in `robot/calibration_poses.py`.
+  arm after one confirmation. Poses are 100 to 160 mm high, reached by staged transits. It holds
+  and asks when a pose measures much lower than predicted or the grip point below 50 mm.
+  Settings in `config/calibration_config.py`. The maths is in `robot/kinematic_fit.py` (tag
+  position and tilt prediction, Levenberg-Marquardt fit of S1 to S4 offsets, upper arm and
+  forearm lengths, shoulder and elbow sag and a board shift, with priors), the poses in
+  `robot/calibration_poses.py`. The tag tilt (from the same solvePnP, `gripper_tag_pose`) gives
+  the gripper pitch directly. Sag is modelled in `robot/kinematics.py` as a shoulder and elbow
+  droop proportional to the horizontal reach from the joint to the wrist.
   Raw data goes to `data/kinematic_calibration/`. The fit is saved to
   `config/kinematic_correction.json` (`robot/kinematic_correction.py`), which `ArmKinematics`
   applies when given it: the demo, `Arm.connect` and the Cartesian GUI pass it,
   `offline_kinematics()` and the tests do not unless asked. The correction stores the board
   centre it was fitted with, and the demo warns until `BOARD_CENTER_ARM_MM` matches it.
-- Known limit of the tag fit: the tag is 46 mm above the wrist axis and the grip point 113 mm
-  below it, so pitch and link errors barely show in the tag but move the grip point. In
-  simulation the fit leaves up to about 3 mm at the cells. Check with `--hover-only` and close
-  the rest with the closed-loop correction.
+- Known limits of the tag fit: the tag is 46 mm above the wrist axis and the grip point 113 mm
+  below it, so link errors barely show in the tag but move the grip point. The calibration poses
+  are high, so elbow sag looks like an elbow offset there and is barely determined. In
+  simulation with offsets, link errors and sag the fit leaves about 3 to 4 mm at the cells.
+  Re-run the calibration with lower poses once the first correction is trusted, check with
+  `--hover-only`, and close the rest with the closed-loop correction.
 - `vision/`: `markers.py` (ArUco), `board.py` (homography, cells, board_to_arm), `camera.py`
   (camera model, height-aware projection, effector from the wrist tag), `tracker.py` (live
   tracking), `viewer.py` (setup and tracking windows).

@@ -1,7 +1,7 @@
 """Kinematic correction fitted by scripts/calibrate_kinematics.py, applied by robot/kinematics.py.
 
 The correction holds an angle offset for each joint (added to the angle the joint's calibration
-curve gives) and the fitted link lengths. It was fitted with the board placed at a particular
+curve gives), the fitted link lengths, and how much the shoulder and elbow sag per 100 mm of reach. It was fitted with the board placed at a particular
 BOARD_CENTER_ARM_MM, which is stored with it so a later change to that setting can be noticed.
 """
 
@@ -25,6 +25,7 @@ class KinematicCorrection:
     rms_before_mm: float = None     # fit quality, for the record
     rms_after_mm: float = None
     data_file: str = None           # raw measurements the fit came from
+    sag_deg_per_100mm: tuple = (0.0, 0.0)   # shoulder and elbow droop per 100 mm of reach
 
 
 def load_kinematic_correction(path=CORRECTION_PATH):
@@ -46,6 +47,7 @@ def load_kinematic_correction(path=CORRECTION_PATH):
         data.get("rms_before_mm"),
         data.get("rms_after_mm"),
         data.get("data_file"),
+        tuple(data.get("sag_deg_per_100mm", (0.0, 0.0))),
     )
 
 
@@ -61,6 +63,7 @@ def save_kinematic_correction(correction, path=CORRECTION_PATH):
         "rms_before_mm": correction.rms_before_mm,
         "rms_after_mm": correction.rms_after_mm,
         "data_file": correction.data_file,
+        "sag_deg_per_100mm": list(correction.sag_deg_per_100mm),
     }
 
     staged = None

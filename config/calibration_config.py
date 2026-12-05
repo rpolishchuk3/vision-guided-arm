@@ -72,6 +72,10 @@ MIN_SAMPLES_PER_POSE = 10
 # Later poses go down to MIN_POSE_Z_MM, so a large error could bring the gripper near the handles.
 STOP_LOW_BY_MM = 25.0
 
+# Hold and ask before going on when the grip point, estimated from the measured tag height and
+# tilt, is lower than this above the table. Above the 20 mm handles with a margin.
+MIN_MEASURED_GRIP_Z_MM = 50.0
+
 # Suggest a bigger wrist tag when the height of the samples scatters more than this on average
 HEIGHT_SPREAD_WARN_MM = 2.0
 
@@ -81,6 +85,10 @@ OUTLIER_MM = 5.0
 # Samples whose height is further than this from the per-pose median are dropped too. Height
 # comes from the apparent tag size, so it scatters more than the position.
 HEIGHT_OUTLIER_MM = 15.0
+
+# Samples whose tag tilt points further than this from the per-pose median direction are dropped.
+# A small tag seen almost face on sometimes gives the mirrored tilt for a frame.
+AXIS_OUTLIER_DEG = 10.0
 
 # Step 4: fitting
 
@@ -92,6 +100,10 @@ HEIGHT_WEIGHT = 0.3
 # the measurements count against the priors below.
 MEASUREMENT_NOISE_MM = 1.5
 
+# Expected error of one averaged gripper pitch from the tag's tilt. Pitch errors are divided by
+# it, the same way position errors are divided by MEASUREMENT_NOISE_MM.
+PITCH_NOISE_DEG = 2.0
+
 # Priors: how far each fitted value is expected to be from the measured model, as one standard
 # deviation. They keep values the data cannot separate (for example the S4 offset and a shift
 # of the board) near the measured model instead of drifting apart. The offset prior is wide
@@ -100,6 +112,10 @@ MEASUREMENT_NOISE_MM = 1.5
 OFFSET_PRIOR_DEG = 30.0
 LINK_PRIOR_MM = 5.0
 BOARD_PRIOR_MM = 10.0
+
+# Prior for sag, in degrees of droop per 100 mm of horizontal reach from the joint to the wrist.
+# 5 allows about 10 degrees at the shoulder with the arm stretched out over the far row.
+SAG_PRIOR_DEG_PER_100MM = 5.0
 
 # Report two fitted values as hard to tell apart when their correlation is above this
 CORRELATION_WARN = 0.95

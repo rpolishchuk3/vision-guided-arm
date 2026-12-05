@@ -103,8 +103,11 @@ def point_below(camera, u, v, height_mm):
     return float(x), float(y)
 
 
-def gripper_tag_position(camera, tag_corners):
-    """3D centre of the gripper tag in board mm, from its known size (GRIPPER_TAG_MM)."""
+def gripper_tag_pose(camera, tag_corners):
+    """3D centre of the gripper tag in board mm, from its known size (GRIPPER_TAG_MM), and the
+    direction the gripper points. Returns (centre as a 3x1 array in board axes, direction) or
+    None. The direction is a unit vector (board x, board y, up) from the wrist toward the
+    fingertips, assuming the tag lies flat on the wrist, square to the gripper axis."""
 
     # Tag corners in the tag's own frame, in the order ArUco reports them
     half = cfg.GRIPPER_TAG_MM / 2.0
@@ -119,7 +122,23 @@ def gripper_tag_position(camera, tag_corners):
         return None
 
     # Camera axes -> board axes: R^T * (p - t)
-    return camera.rotation.T @ (tag_center_camera - camera.translation)
+    center = camera.rotation.T @ (tag_center_camera - camera.translation)
+
+    # The tag's own z axis points out of its face, toward the camera. In board axes, then with
+    # the board z turned so that positive is up, then reversed to point along the gripper.
+    tag_rotation, jacobian = cv2.Rodrigues(rotation_vector)
+    normal = camera.rotation.T @ tag_rotation[:, 2]
+    direction = (-float(normal[0]), -float(normal[1]), -camera.up_sign * float(normal[2]))
+    return center, direction
+
+
+def gripper_tag_position(camera, tag_corners):
+    """3D centre of the gripper tag in board mm, from its known size (GRIPPER_TAG_MM)."""
+
+    pose = gripper_tag_pose(camera, tag_corners)
+    if pose is None:
+        return None
+    return pose[0]
 
 
 def locate_effector(camera, tag_corners):
