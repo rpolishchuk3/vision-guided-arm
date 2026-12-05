@@ -110,6 +110,8 @@ a gripper camera, MG996 servos everywhere and a C++ firmware, none of which is c
 - NEVER run anything that moves the arm without asking first. A person must support the arm and
   clear its path. Prefer code the team runs themselves. Offline tests and simulations are fine.
 - Work on a git branch with small commits. Extend working modules rather than rewriting them.
+- Never add Co-Authored-By, "Generated with Claude Code" or any other Claude attribution to
+  commits or pull requests.
 - Keep the existing tests passing and add tests for new pure logic (detection maths, calibration
   fit, minimax). Run tests with: `python -B -m unittest discover -s tests -v`
 - Every tunable number goes in `config/` with a comment, never inside the logic.
