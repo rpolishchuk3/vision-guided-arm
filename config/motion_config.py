@@ -48,8 +48,13 @@ PIECE_TILT_WARN_DEG = 5.0
 
 # SAFETY: added to every grasp, release and hover height until the arm is calibrated. The first
 # real run scraped the board, and a --hover-only run with 40 mm was still too low. Set to 0 only
-# after scripts/calibrate_kinematics.py has been run and a --hover-only run lands on the cell centres.
-DESCENT_SAFETY_OFFSET_MM = 80.0
+# after scripts/teach_points.py (or calibrate_kinematics.py) has been run and a --hover-only run
+# lands on the cell centres.
+# TEMPORARY EMPIRICAL PATCH, not a calibration: with 80 the real grip point stopped at 38 to 39 mm
+# in a --hover-only run, so this was lowered by 25 mm to bring it to about 13 mm. Above the middle
+# row the hover is limited by reach (about 120 mm straight down), so there it only drops 5 to
+# 10 mm. Remove it once the arm is calibrated.
+DESCENT_SAFETY_OFFSET_MM = 55.0
 
 # Every descent is at least this long. When the safety offset lifts the grasp close to the hover
 # height, the hover point is raised instead so the final approach is still a vertical descent.
