@@ -12,6 +12,9 @@ import math
 
 from config import calibration_config as cal
 from config import motion_config as motion
+from robot.calibration_poses import CalibrationPose, arm_target, solve_calibration_pose
+from robot.pick_place import PlanError, _Planner
+from vision.board import cell_center_board
 
 
 # Keys that move the target: (index in the target, direction). Index 0 to 2 are x, y, z in mm,
@@ -108,6 +111,39 @@ def plan_jog(kinematics, start_pwm, target):
             continue
         return solution
     raise JogRefused(reason)
+
+
+def plan_ready(kinematics, start_pwm):
+    """Staged transit to the ready pose above the board. Returns a Plan or raises PlanError."""
+
+    planner = _Planner(kinematics, start_pwm)
+    planner.add_ready()
+    return planner.finish()
+
+
+def plan_approach(kinematics, start_pwm, cell):
+    """Staged transit to TEACH_APPROACH_Z_MM above a cell centre, as close to straight down as
+    reachable. Returns a Plan or raises PlanError."""
+
+    board_x, board_y = cell_center_board(cell[0], cell[1])
+    pose = CalibrationPose("above cell {},{}".format(cell[0], cell[1]), (board_x, board_y, cal.TEACH_APPROACH_Z_MM),
+                           False)
+    planner = _Planner(kinematics, start_pwm)
+    found = solve_calibration_pose(kinematics, pose, planner.angles())
+    if found is None:
+        raise PlanError("{} is out of reach at {:.0f} mm.".format(pose.label, cal.TEACH_APPROACH_Z_MM))
+    pitch, solution = found
+    planner.add_transit(pose.label, arm_target(pose), pitch, solution)
+    return planner.finish()
+
+
+def next_cell(taught_cells):
+    """First cell of TEACH_CELLS not taught yet, or None when all are."""
+
+    for cell in cal.TEACH_CELLS:
+        if tuple(cell) not in taught_cells:
+            return tuple(cell)
+    return None
 
 
 def target_text(target):

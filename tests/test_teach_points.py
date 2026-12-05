@@ -14,7 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from config import calibration_config as cal
 from config import motion_config as motion
-from robot.jog import JogRefused, JogTarget, plan_jog, step_target, target_from_pwm
+from robot.jog import (JogRefused, JogTarget, next_cell, plan_approach, plan_jog, plan_ready, step_target,
+                       target_from_pwm)
 from robot.kinematic_correction import KinematicCorrection
 from robot.kinematic_fit import board_point_to_arm, current_board_placement, predict_tag, uncorrected_angles
 from robot.kinematics import LINKS
@@ -289,6 +290,22 @@ class JogTests(unittest.TestCase):
         target = JogTarget(150.0, 0.0, 0.0, motion.PREFERRED_PITCH_DEG)
         with self.assertRaises(JogRefused):
             plan_jog(self.kinematics, self.start, target)
+
+    def test_every_cell_can_be_approached_from_the_ready_pose(self):
+        ready = plan_ready(self.kinematics, park_pwm()).steps[-1].pwm
+        for cell in cal.TEACH_CELLS:
+            plan = plan_approach(self.kinematics, ready, cell)
+            last = plan.steps[-1]
+            self.assertAlmostEqual(last.xyz[2], cal.TEACH_APPROACH_Z_MM, delta=0.5)
+            self.assertLessEqual(abs(last.pitch_deg - motion.PREFERRED_PITCH_DEG), cal.MAX_POSE_TILT_DEG)
+
+    def test_next_cell_follows_the_suggested_order(self):
+        self.assertEqual(next_cell(set()), tuple(cal.TEACH_CELLS[0]))
+        self.assertEqual(next_cell({(0, 0), (0, 2)}), tuple(cal.TEACH_CELLS[2]))
+        everything = set()
+        for cell in cal.TEACH_CELLS:
+            everything.add(tuple(cell))
+        self.assertIsNone(next_cell(everything))
 
     def test_big_jump_is_refused(self):
         # Far across the board in one step would swing the base

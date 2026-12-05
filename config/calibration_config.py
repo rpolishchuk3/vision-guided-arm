@@ -156,6 +156,10 @@ TEACH_CELLS = ((0, 0), (0, 2), (2, 0), (2, 2), (1, 1), (1, 0), (0, 1), (2, 1), (
 # placed the real arm about 50 mm lower than planned, so this is about 40 mm in reality.
 TEACH_APPROACH_Z_MM = 90.0
 
+# After the space key holds the arm, wait this long for the bridge's reply, which reports the
+# pulses where the joints stopped. The next jog step starts from them.
+TEACH_HOLD_WAIT_S = 0.3
+
 # Fewest taught points the fits accept
 TEACH_MIN_POINTS = 4
 
