@@ -134,3 +134,42 @@ CORRECTION_FILE = "kinematic_correction.json"
 
 # Raw measurements, one file per run, relative to the repository root
 DATA_FOLDER = "data/kinematic_calibration"
+
+# Step 6: taught points (scripts/teach_points.py)
+
+# Cartesian jog steps, chosen with keys 1, 2 and 3, and the gripper pitch step used with each
+TEACH_STEPS_MM = (10.0, 5.0, 1.0)
+TEACH_PITCH_STEPS_DEG = (5.0, 2.0, 1.0)
+
+# The jog refuses a pitch further than this from straight down
+TEACH_MAX_TILT_DEG = 45.0
+
+# The jog refuses a step that turns any joint by more than this, which would mean the IK jumped
+# to another branch and the arm would swing instead of stepping
+TEACH_MAX_JOINT_STEP_DEG = 15.0
+
+# Cells to teach, in the suggested order: the corners, the centre, then the edge middles if
+# they are reachable. (row, col) as in vision/board.py.
+TEACH_CELLS = ((0, 0), (0, 2), (2, 0), (2, 2), (1, 1), (1, 0), (0, 1), (2, 1), (1, 2))
+
+# Model height of the grip point when the jog moves above the next cell by itself. The model
+# placed the real arm about 50 mm lower than planned, so this is about 40 mm in reality.
+TEACH_APPROACH_Z_MM = 90.0
+
+# Fewest taught points the fits accept
+TEACH_MIN_POINTS = 4
+
+# How far the taught point can be from the true one: lining the grip point up over the cell dot
+# by eye, and reading the height with a ruler. They weigh the errors in the fit.
+TEACH_POSITION_NOISE_MM = 2.0
+TEACH_HEIGHT_NOISE_MM = 1.0
+
+# Typed heights outside this range are refused as typing mistakes
+TEACH_HEIGHT_RANGE_MM = (3.0, 120.0)
+
+# Frames of tag 4 averaged at each taught point, and the most frames read to get them
+TEACH_TAG_SAMPLES = 30
+TEACH_TAG_MAX_FRAMES = 150
+
+# Raw taught points, one file per run, relative to the repository root
+TEACH_DATA_FOLDER = "data/teach_points"

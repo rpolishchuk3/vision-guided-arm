@@ -261,7 +261,14 @@ def measured_pitch_deg(measurement, placement, yaw_deg):
 
     if measurement.tag_axis is None:
         return None
-    axis_x, axis_y, axis_z = board_direction_to_arm(placement, measurement.tag_axis)
+    return direction_pitch_deg(placement, measurement.tag_axis, yaw_deg)
+
+
+def direction_pitch_deg(placement, direction, yaw_deg):
+    """Pitch of a gripper direction (board x, board y, up) in the arm's vertical plane at base
+    angle yaw_deg. -90 is straight down, above -90 the tip points away from the base."""
+
+    axis_x, axis_y, axis_z = board_direction_to_arm(placement, direction)
     yaw = math.radians(yaw_deg)
     outward = axis_x * math.cos(yaw) + axis_y * math.sin(yaw)
     return math.degrees(math.atan2(axis_z, outward))
