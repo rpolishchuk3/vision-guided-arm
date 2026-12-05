@@ -28,6 +28,26 @@ GRIPPER_TAG_MM = 18.0
 # 171 mm above the table, middle of the jaw pad contact 12 mm above it.
 TAG_TO_EFFECTOR_MM = 159.0
 
+# The gripper never tilts further than this from straight down. A small tag seen almost face on
+# fits two mirrored tilts about equally well, and the one beyond this angle is rejected.
+MAX_GRIPPER_TILT_DEG = 60.0
+
+# The effector estimate follows the tag's tilt, which is noisy on the small wrist tag: 1 degree
+# moves the effector about 3 mm at TAG_TO_EFFECTOR_MM. The tracker averages the estimates of this
+# many frames while the tag stays still.
+EFFECTOR_SMOOTHING_FRAMES = 10
+
+# The tracker starts a new average when the tag centre moves more than this between frames
+EFFECTOR_RESET_MM = 3.0
+
+# Before scripts/teach_points.py has fitted the effector: True follows the gripper axis from the
+# tag's measured tilt, False hangs the effector straight below the tag.
+EFFECTOR_FOLLOWS_TAG_TILT = True
+
+# Where scripts/teach_points.py saves the effector position in the tag's own axes, fitted from
+# taught points, and whether it follows the tag's tilt. vision/viewer.py uses it when it exists.
+EFFECTOR_CALIBRATION_FILE = "effector_calibration.json"
+
 # Board placement in the arm frame of robot/kinematics.py (x forward, y left, mm):
 # centre of the middle cell, and the directions of the board axes.
 # Measured after the first run: board centre 150 mm from the base axis, straight ahead, so the

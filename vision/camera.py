@@ -5,12 +5,19 @@ length is scaled until the camera height matches CAMERA_HEIGHT_MM, so no checker
 """
 
 from dataclasses import dataclass
+import json
+import math
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import cv2
 import numpy as np
 
 from config import vision_config as cfg
 from vision.board import board_tag_points
+
+
+EFFECTOR_CALIBRATION_PATH = Path(__file__).resolve().parents[1] / "config" / cfg.EFFECTOR_CALIBRATION_FILE
 
 
 @dataclass(frozen=True)
@@ -103,11 +110,10 @@ def point_below(camera, u, v, height_mm):
     return float(x), float(y)
 
 
-def gripper_tag_pose(camera, tag_corners):
-    """3D centre of the gripper tag in board mm, from its known size (GRIPPER_TAG_MM), and the
-    direction the gripper points. Returns (centre as a 3x1 array in board axes, direction) or
-    None. The direction is a unit vector (board x, board y, up) from the wrist toward the
-    fingertips, assuming the tag lies flat on the wrist, square to the gripper axis."""
+def tag_pose_board(camera, tag_corners):
+    """Full pose of the gripper tag from its known size (GRIPPER_TAG_MM): (centre as a 3x1 array
+    in board axes, 3x3 rotation from the tag's own axes to board axes), or None. The tag's x axis
+    points to its right edge, y to its top edge, and z out of its face, toward the camera."""
 
     # Tag corners in the tag's own frame, in the order ArUco reports them
     half = cfg.GRIPPER_TAG_MM / 2.0
@@ -116,18 +122,56 @@ def gripper_tag_pose(camera, tag_corners):
                            [half, -half, 0.0],
                            [-half, -half, 0.0]])
 
-    ok, rotation_vector, tag_center_camera = cv2.solvePnP(
+    # A small square seen almost face on fits two tilts nearly equally well, mirrored about the
+    # line of sight. IPPE returns both, best fit first.
+    count, rotation_vectors, translations, errors = cv2.solvePnPGeneric(
         tag_points, tag_corners.astype(np.float64), camera.matrix, None, flags=cv2.SOLVEPNP_IPPE_SQUARE)
-    if not ok:
+    if count == 0:
         return None
 
-    # Camera axes -> board axes: R^T * (p - t)
-    center = camera.rotation.T @ (tag_center_camera - camera.translation)
+    candidates = []
+    for index in range(count):
+        # Camera axes -> board axes: R^T * (p - t), and the tag's axes turned the same way
+        center = camera.rotation.T @ (translations[index] - camera.translation)
+        tag_rotation, jacobian = cv2.Rodrigues(rotation_vectors[index])
+        candidates.append((center, camera.rotation.T @ tag_rotation))
 
-    # The tag's own z axis points out of its face, toward the camera. In board axes, then with
-    # the board z turned so that positive is up, then reversed to point along the gripper.
-    tag_rotation, jacobian = cv2.Rodrigues(rotation_vector)
-    normal = camera.rotation.T @ tag_rotation[:, 2]
+    # The best fit wins unless it tilts the gripper further than it can really be, in which case
+    # the mirrored solution is the true one
+    for center, rotation in candidates:
+        if gripper_tilt_deg(camera, rotation) <= cfg.MAX_GRIPPER_TILT_DEG:
+            return center, rotation
+    return candidates[0]
+
+
+def gripper_tilt_deg(camera, rotation):
+    """Angle between the gripper axis and straight down, for a tag rotation in board axes. The
+    gripper points away from the tag's face, so straight down means the face looks straight up."""
+
+    # Up component of the tag's z axis: the board z axis points into or out of the table
+    # depending on the camera, and up_sign turns it so that positive is up
+    cosine = camera.up_sign * float(rotation[2][2])
+    if cosine > 1.0:
+        cosine = 1.0
+    if cosine < -1.0:
+        cosine = -1.0
+    return math.degrees(math.acos(cosine))
+
+
+def gripper_tag_pose(camera, tag_corners):
+    """3D centre of the gripper tag in board mm and the direction the gripper points. Returns
+    (centre as a 3x1 array in board axes, direction) or None. The direction is a unit vector
+    (board x, board y, up) from the wrist toward the fingertips, assuming the tag lies flat on
+    the wrist, square to the gripper axis."""
+
+    pose = tag_pose_board(camera, tag_corners)
+    if pose is None:
+        return None
+    center, rotation = pose
+
+    # The tag's z axis points out of its face, toward the camera. With the board z turned so
+    # that positive is up, then reversed to point along the gripper.
+    normal = rotation[:, 2]
     direction = (-float(normal[0]), -float(normal[1]), -camera.up_sign * float(normal[2]))
     return center, direction
 
@@ -141,20 +185,104 @@ def gripper_tag_position(camera, tag_corners):
     return pose[0]
 
 
-def locate_effector(camera, tag_corners):
-    """Middle of the effector, assuming the gripper points straight down: TAG_TO_EFFECTOR_MM
-    below the gripper tag. Returns an Effector, or None if the tag pose cannot be found."""
+@dataclass(frozen=True)
+class EffectorCalibration:
+    offset_mm: tuple        # effector position in the tag's axes (x, y, z), mm. The tag's z axis
+                            # points out of its face, so the effector is at negative z.
+    follow_tilt: bool       # True: the offset turns with the tag's full measured rotation, so a
+                            # tilted gripper moves the effector sideways. False: only with the
+                            # tag's heading, so the effector hangs straight below the tag.
 
-    tag = gripper_tag_position(camera, tag_corners)
-    if tag is None:
+
+def default_effector_calibration():
+    """The effector before any fit: TAG_TO_EFFECTOR_MM behind the tag's face, along the gripper."""
+    return EffectorCalibration((0.0, 0.0, -cfg.TAG_TO_EFFECTOR_MM), cfg.EFFECTOR_FOLLOWS_TAG_TILT)
+
+
+def level_rotation(up_sign, rotation):
+    """The tag rotation (board axes) with its tilt taken out: the face looks straight up and the
+    tag keeps only its heading, the direction of its x axis across the table."""
+
+    heading_x = float(rotation[0][0])
+    heading_y = float(rotation[1][0])
+    length = math.sqrt(heading_x**2 + heading_y**2)
+    x_axis = np.array([heading_x / length, heading_y / length, 0.0])
+    # Straight up in board axes, whose z points into or out of the table depending on the camera
+    z_axis = np.array([0.0, 0.0, float(up_sign)])
+    y_axis = np.cross(z_axis, x_axis)
+    return np.column_stack([x_axis, y_axis, z_axis])
+
+
+def effector_rotation(up_sign, rotation, follow_tilt):
+    """The rotation the effector offset turns with: the tag's full rotation, or only its heading."""
+    if follow_tilt:
+        return rotation
+    return level_rotation(up_sign, rotation)
+
+
+def effector_point_board(up_sign, center, rotation, calibration):
+    """Effector in board axes (3x1) from the tag pose (centre 3x1 and rotation, board axes)."""
+
+    offset = np.array([[calibration.offset_mm[0]], [calibration.offset_mm[1]], [calibration.offset_mm[2]]])
+    return center + effector_rotation(up_sign, rotation, calibration.follow_tilt) @ offset
+
+
+def locate_effector(camera, tag_corners, calibration=None):
+    """Middle of the effector from the tag's pose. calibration is an EffectorCalibration from
+    scripts/teach_points.py, or None for TAG_TO_EFFECTOR_MM along the gripper axis the tag's tilt
+    shows. Returns an Effector, or None if the tag pose cannot be found."""
+
+    if calibration is None:
+        calibration = default_effector_calibration()
+    pose = tag_pose_board(camera, tag_corners)
+    if pose is None:
         return None
 
-    board_x = float(tag[0][0])
-    board_y = float(tag[1][0])
-    tag_height = camera.up_sign * float(tag[2][0])
+    return effector_from_point(camera, effector_point_board(camera.up_sign, pose[0], pose[1], calibration))
 
-    # Straight down from the tag to the middle of the effector
-    height = tag_height - cfg.TAG_TO_EFFECTOR_MM
+
+def effector_from_point(camera, point):
+    """Effector (board x, board y, height above the paper, pixel) from a 3x1 point in board axes."""
+
+    board_x = float(point[0][0])
+    board_y = float(point[1][0])
+    height = camera.up_sign * float(point[2][0])
     pixel = project_board_point(camera, board_x, board_y, height)
-
     return Effector(board_x, board_y, height, pixel)
+
+
+def load_effector_calibration(path=EFFECTOR_CALIBRATION_PATH):
+    """The EffectorCalibration fitted by scripts/teach_points.py, or None."""
+
+    path = Path(path)
+    if not path.exists():
+        return None
+    with open(path, encoding="utf-8") as file:
+        data = json.load(file)
+    if not isinstance(data, dict) or data.get("version") != 1:
+        raise ValueError("Invalid effector calibration file " + str(path))
+    return EffectorCalibration(tuple(data["offset_mm"]), bool(data["follow_tilt"]))
+
+
+def save_effector_calibration(calibration, rms_before_mm, rms_after_mm, data_file, path=EFFECTOR_CALIBRATION_PATH):
+    """Write the fitted effector calibration through a temporary file, so a crash cannot leave half a file."""
+
+    path = Path(path)
+    data = {
+        "version": 1,
+        "offset_mm": list(calibration.offset_mm),
+        "follow_tilt": calibration.follow_tilt,
+        "rms_before_mm": rms_before_mm,
+        "rms_after_mm": rms_after_mm,
+        "data_file": str(data_file),
+    }
+    staged = None
+    try:
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as output:
+            staged = Path(output.name)
+            json.dump(data, output, indent=2)
+            output.write("\n")
+        staged.replace(path)
+    finally:
+        if staged is not None:
+            staged.unlink(missing_ok=True)

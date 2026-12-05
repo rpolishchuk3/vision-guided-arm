@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from config import vision_config as cfg
 from vision import board as board_geometry
-from vision.camera import locate_effector, point_below
+from vision.camera import EffectorCalibration, effector_point_board, locate_effector, point_below, tag_pose_board
 from vision.markers import board_tags_only, create_detector, detect_tags
 from vision.tracker import BoardTracker
 
@@ -140,10 +140,13 @@ class VisionTests(unittest.TestCase):
         self.assertLess(abs(position[2] + cfg.CAMERA_HEIGHT_MM), 2.0)
 
     def test_effector_position_and_cross_on_the_effector(self):
-        # Effector 30 mm above cell 2,0; the tag is TAG_TO_EFFECTOR_MM above it
+        # Effector 30 mm above cell 2,0; the tag is TAG_TO_EFFECTOR_MM above it. The rendered tag
+        # corners are too rough for its tilt, so this hangs the effector straight below the tag.
         effector_x, effector_y, effector_height = 30.0, 150.0, 30.0
         tag_height = effector_height + cfg.TAG_TO_EFFECTOR_MM
-        tracker = self.tracker_for(self.scene.render(gripper=(effector_x, effector_y, tag_height)))
+        straight_down = EffectorCalibration((0.0, 0.0, -cfg.TAG_TO_EFFECTOR_MM), False)
+        tracker = BoardTracker(self.layout, straight_down)
+        tracker.update(self.scene.render(gripper=(effector_x, effector_y, tag_height)))
 
         effector = tracker.effector()
         self.assertIsNotNone(effector)
@@ -156,6 +159,63 @@ class VisionTests(unittest.TestCase):
         tag_pixel = self.scene.project([[effector_x, effector_y, -tag_height]])[0]
         self.assertLess(distance(effector.pixel, true_pixel), 3.0)
         self.assertGreater(distance(tag_pixel, true_pixel), 20.0)
+
+    def test_effector_following_the_tilt_on_a_rendered_tag(self):
+        # Following the measured tilt of a rendered flat tag stays within a few mm
+        effector_x, effector_y, effector_height = 30.0, 150.0, 30.0
+        tag_height = effector_height + cfg.TAG_TO_EFFECTOR_MM
+        tracker = self.tracker_for(self.scene.render(gripper=(effector_x, effector_y, tag_height)))
+        effector = tracker.effector()
+        self.assertLess(distance((effector.board_x, effector.board_y), (effector_x, effector_y)), 6.0)
+
+    def tilted_tag(self, center, tilt_deg):
+        """Exact corner pixels of a gripper tag at center (board axes, z into the table), tilted
+        by tilt_deg about the board x axis, and its true rotation."""
+
+        # A flat tag facing the camera has x along board x and its face up (board -z)
+        flat = np.array([[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]])
+        tilt = math.radians(tilt_deg)
+        turn = np.array([[1.0, 0.0, 0.0],
+                         [0.0, math.cos(tilt), -math.sin(tilt)],
+                         [0.0, math.sin(tilt), math.cos(tilt)]])
+        rotation = turn @ flat
+        half = cfg.GRIPPER_TAG_MM / 2.0
+        corners = []
+        for tag_x, tag_y in ((-half, half), (half, half), (half, -half), (-half, -half)):
+            corners.append(np.array(center) + rotation @ np.array([tag_x, tag_y, 0.0]))
+        return self.scene.project(corners), rotation
+
+    def test_effector_follows_a_tilted_gripper(self):
+        # Gripper tilted 20 degrees: the effector is far off the point straight below the tag
+        center = np.array([90.0, 90.0, -190.0])
+        corners, rotation = self.tilted_tag(center, 20.0)
+        camera = self.tracker_for(self.scene.render()).camera()
+        true = center + rotation @ np.array([0.0, 0.0, -cfg.TAG_TO_EFFECTOR_MM])
+
+        pose = tag_pose_board(camera, corners)
+        self.assertIsNotNone(pose)
+        angle = math.degrees(math.acos(min(1.0, float(pose[1][:, 2] @ rotation[:, 2]))))
+        self.assertLess(angle, 1.0)
+
+        effector = locate_effector(camera, corners, EffectorCalibration((0.0, 0.0, -cfg.TAG_TO_EFFECTOR_MM), True))
+        self.assertLess(distance((effector.board_x, effector.board_y), (true[0], true[1])), 3.0)
+        self.assertLess(abs(effector.height_mm + true[2]), 3.0)
+
+        # Straight below the tag, as before, misses by TAG_TO_EFFECTOR_MM * sin(20) = 54 mm
+        below = locate_effector(camera, corners, EffectorCalibration((0.0, 0.0, -cfg.TAG_TO_EFFECTOR_MM), False))
+        self.assertGreater(distance((below.board_x, below.board_y), (true[0], true[1])), 45.0)
+
+    def test_level_offset_turns_with_the_tag_heading(self):
+        # Without the tilt, an offset along the tag's x axis still turns with the tag's heading
+        center = np.array([[90.0], [90.0], [-190.0]])
+        # A flat tag turned a quarter turn: its x axis along board y, face up (board -z)
+        quarter = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]])
+        tilt = math.radians(15.0)
+        turn = np.array([[math.cos(tilt), 0.0, math.sin(tilt)], [0.0, 1.0, 0.0], [-math.sin(tilt), 0.0, math.cos(tilt)]])
+        point = effector_point_board(-1, center, turn @ quarter, EffectorCalibration((10.0, 0.0, -150.0), False))
+        self.assertAlmostEqual(float(point[0][0]), 90.0, places=6)
+        self.assertAlmostEqual(float(point[1][0]), 100.0, places=6)
+        self.assertAlmostEqual(float(point[2][0]), -40.0, places=6)
 
     def test_point_below_with_a_known_height(self):
         tracker = self.tracker_for(self.scene.render())

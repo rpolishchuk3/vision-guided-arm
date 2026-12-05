@@ -21,6 +21,7 @@ if not __package__:
 from config import vision_config as cfg
 from vision import board as board_geometry
 from vision.markers import BOARD_TAG_IDS, board_tags_only, create_detector, detect_tags
+from vision.camera import load_effector_calibration
 from vision.tracker import BoardTracker
 
 
@@ -224,7 +225,12 @@ def run_tracking(source):
     """Track the board live. Click a point on the paper to print its board and arm position."""
 
     window = "Board tracking"
-    tracker = BoardTracker(board_geometry.load_layout())
+    effector_calibration = load_effector_calibration()
+    if effector_calibration is None:
+        print("Effector: TAG_TO_EFFECTOR_MM from the wrist tag (run scripts/teach_points.py to fit it).")
+    else:
+        print("Effector: fitted position from config/{}.".format(cfg.EFFECTOR_CALIBRATION_FILE))
+    tracker = BoardTracker(board_geometry.load_layout(), effector_calibration)
     state = {"scale": 1.0}
 
     def on_mouse(event, x, y, flags, param):
