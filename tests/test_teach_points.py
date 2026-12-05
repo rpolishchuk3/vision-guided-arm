@@ -16,7 +16,8 @@ from config import calibration_config as cal
 from config import motion_config as motion
 from robot.jog import (JogRefused, JogTarget, next_cell, plan_approach, plan_jog, plan_ready, step_target,
                        target_from_pwm)
-from robot.kinematic_correction import KinematicCorrection
+from robot.kinematic_correction import (KinematicCorrection, implausible_values, park_check, save_kinematic_correction,
+                                        save_warning, saved_correction_or_none)
 from robot.kinematic_fit import board_point_to_arm, current_board_placement, predict_tag, uncorrected_angles
 from robot.kinematics import LINKS
 from robot.pick_place import offline_kinematics, park_pwm, pitch_candidates, solve_pose
@@ -313,6 +314,43 @@ class JogTests(unittest.TestCase):
         with self.assertRaises(JogRefused) as caught:
             plan_jog(self.kinematics, self.start, target)
         self.assertIn("turn", str(caught.exception))
+
+
+class CorrectionSanityTests(unittest.TestCase):
+    # The fit of the first taught run, which put the park pose below the table
+    BAD = KinematicCorrection((-10.49, -80.64, 17.63, 6.10, 0.0), LINKS, (150.0, 0.0),
+                              sag_deg_per_100mm=(-21.84, 0.0))
+
+    def test_first_taught_fit_is_implausible_and_fails_at_park(self):
+        reasons = implausible_values(self.BAD)
+        self.assertEqual(len(reasons), 2)
+        problems, warnings = park_check(self.BAD)
+        self.assertTrue(any("TCP" in problem for problem in problems))
+        warning = save_warning(self.BAD)
+        self.assertIn("REFUSED", warning)
+
+    def test_bad_saved_correction_is_refused_when_loaded(self):
+        said = []
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "correction.json"
+            save_kinematic_correction(self.BAD, path)
+            self.assertIsNone(saved_correction_or_none(said.append, path))
+        self.assertTrue(said[0].startswith("REFUSED"))
+
+    def test_plausible_fit_passes(self):
+        good = KinematicCorrection((2.0, -9.0, 4.0, 3.0, 0.0), LINKS, (150.0, 0.0), sag_deg_per_100mm=(3.0, 0.0))
+        self.assertEqual(implausible_values(good), [])
+        self.assertIsNone(save_warning(good))
+        said = []
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "correction.json"
+            save_kinematic_correction(good, path)
+            self.assertEqual(saved_correction_or_none(said.append, path), good)
+        self.assertEqual(said, [])
+
+    def test_no_saved_correction(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertIsNone(saved_correction_or_none(print, Path(folder) / "missing.json"))
 
 
 if __name__ == "__main__":

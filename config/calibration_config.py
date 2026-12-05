@@ -177,3 +177,18 @@ TEACH_TAG_MAX_FRAMES = 150
 
 # Raw taught points, one file per run, relative to the repository root
 TEACH_DATA_FOLDER = "data/teach_points"
+
+# Step 7: sanity checks on a fitted correction
+
+# A fit outside these is physically implausible for this arm: it means the model has a structural
+# error the fit bent the values to absorb. Saving such a fit needs a typed confirmation. The
+# first taught run fitted -80 degrees at the shoulder and -22 degrees per 100 mm of sag, and the
+# corrected model then put the park pose below the table.
+MAX_PLAUSIBLE_OFFSET_DEG = 20.0
+MAX_PLAUSIBLE_SAG_DEG_PER_100MM = 4.0
+MAX_PLAUSIBLE_LINK_CHANGE_MM = 10.0
+
+# Every saved correction is checked at the park pulses before use. A correction that puts any
+# joint or the grip point below the table clearance there is refused. One that moves the park
+# grip point further than this from the uncorrected model gets a warning.
+PARK_MAX_SHIFT_MM = 50.0

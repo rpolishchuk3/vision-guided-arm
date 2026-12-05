@@ -61,8 +61,8 @@ from config import vision_config
 from robot.arm import Arm, ArmError
 from robot.jog import (JOG_KEYS, STEP_KEYS, JogRefused, next_cell, plan_approach, plan_jog, plan_ready, step_target,
                        target_from_pwm, target_text)
-from robot.kinematic_correction import (CORRECTION_PATH, KinematicCorrection, saved_correction_or_none,
-                                        save_kinematic_correction)
+from robot.kinematic_correction import (CORRECTION_PATH, SAVE_ANYWAY_TEXT, KinematicCorrection, save_kinematic_correction,
+                                        save_warning, saved_correction_or_none)
 from robot.kinematic_fit import current_board_placement, rms_height, rms_pitch, rms_xy, uncorrected_angles
 from robot.kinematics import LINKS, forward_kinematics
 from robot.pick_place import PlanError, describe_waypoint, plan_park_return, step_groups
@@ -97,6 +97,19 @@ def parse_arguments(argv):
     parser.add_argument("--elbow-sag", action="store_true", help="also fit the elbow sag")
     parser.add_argument("--no-tilt", action="store_true", help="ignore the measured tag tilt in the kinematic fit")
     return parser.parse_args(argv)
+
+
+def confirm_save(correction):
+    """Ask before saving a correction. One with implausible values or a bad park pose needs the
+    words SAVE_ANYWAY_TEXT typed out, not just y."""
+
+    warning = save_warning(correction)
+    if warning is None:
+        return ask_yes("Save the kinematic correction to {}?".format(CORRECTION_PATH))
+    print(warning)
+    answer = input("Type '{}' to save it to {} regardless, anything else does not save: ".format(
+        SAVE_ANYWAY_TEXT, CORRECTION_PATH)).strip().lower()
+    return answer == SAVE_ANYWAY_TEXT
 
 
 def ask_yes(question):
@@ -242,7 +255,7 @@ def offer_correction(correction):
     if CORRECTION_PATH.exists():
         print("{} exists and would be replaced. This fit starts from the measured model, not from it.".format(
             CORRECTION_PATH))
-    if not ask_yes("Save the kinematic correction to {}?".format(CORRECTION_PATH)):
+    if not confirm_save(correction):
         print("Not saved.")
         return
     save_kinematic_correction(correction)

@@ -48,8 +48,8 @@ from config import vision_config
 from robot.arm import Arm, ArmError
 from robot.calibration_poses import make_poses, plan_calibration
 from robot.joint_calibration import load_calibrations
-from robot.kinematic_correction import (CORRECTION_PATH, KinematicCorrection, saved_correction_or_none,
-                                        save_kinematic_correction)
+from robot.kinematic_correction import (CORRECTION_PATH, SAVE_ANYWAY_TEXT, KinematicCorrection, save_kinematic_correction,
+                                        save_warning, saved_correction_or_none)
 from robot.kinematic_fit import (FitProblem, PoseMeasurement, average_samples, current_board_placement,
                                  errors_with_correction, fit_correction, load_run, measured_pitch_deg, rms_height,
                                  rms_pitch, rms_xy, save_run, tag_center_pixel, uncorrected_angles)
@@ -79,6 +79,19 @@ def parse_arguments(argv):
     parser.add_argument("--no-sag", action="store_true", help="do not fit shoulder and elbow sag")
     parser.add_argument("--no-tilt", action="store_true", help="ignore the measured tag tilt in the fit")
     return parser.parse_args(argv)
+
+
+def confirm_save(correction):
+    """Ask before saving a correction. One with implausible values or a bad park pose needs the
+    words SAVE_ANYWAY_TEXT typed out, not just y."""
+
+    warning = save_warning(correction)
+    if warning is None:
+        return ask_yes("Save the kinematic correction to {}?".format(CORRECTION_PATH))
+    print(warning)
+    answer = input("Type '{}' to save it to {} regardless, anything else does not save: ".format(
+        SAVE_ANYWAY_TEXT, CORRECTION_PATH)).strip().lower()
+    return answer == SAVE_ANYWAY_TEXT
 
 
 def ask_yes(question):
@@ -238,7 +251,7 @@ def offer_save(correction):
     """Ask before writing the correction, and say what else has to change with it."""
 
     print()
-    if not ask_yes("Save the correction to {}?".format(CORRECTION_PATH)):
+    if not confirm_save(correction):
         print("Not saved.")
         return False
 
