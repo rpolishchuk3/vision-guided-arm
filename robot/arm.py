@@ -213,13 +213,15 @@ class Arm:
             pulses.append(pulse)
         return tuple(pulses)
 
-    def move_joints(self, target):
-        """Synchronized move of S1 to S5 to the target pulses, after checking the path clears the table."""
+    def start_move(self, target):
+        """Check that the path clears the table, then send a synchronized move of S1 to S5 to the
+        target pulses and return at once. Returns False when the arm is already there. Follow
+        with move_finished() until it returns True."""
 
         target = tuple(target)
         start = self.joint_pwm()
         if start == target:
-            return
+            return False
         try:
             self.kinematics.validate_path(start, target)
         except ValueError as exc:
@@ -228,16 +230,53 @@ class Arm:
         self.last_error = None
         if not self.client.move_group(start, target):
             raise ArmError("Could not send the synchronized move.")
+        return True
+
+    def _finish_move(self, event, target):
+        # A failed, held or stopped move raises here
+        self._check_stage("Move", event)
+        if self.joint_pwm() != target:
+            self.hold()
+            raise ArmError("The move finished at {} instead of {}.".format(self.joint_pwm(), target))
+
+    def move_joints(self, target):
+        """Synchronized move of S1 to S5 to the target pulses, after checking the path clears the table."""
+
+        target = tuple(target)
+        if not self.start_move(target):
+            return
 
         def sync_finished(event):
             return event is not None and event["type"] == "sync" and event["stage"] != "moving"
 
         event = self._wait_for(sync_finished, cfg.MOVE_TIMEOUT_S, "the synchronized move")
-        self._check_stage("Move", event)
+        self._finish_move(event, target)
 
-        if self.joint_pwm() != target:
-            self.hold()
-            raise ArmError("The move finished at {} instead of {}.".format(self.joint_pwm(), target))
+    def poll(self):
+        """Read every waiting reply without blocking, so the serial link keeps up while a script
+        does something else. Returns the events read."""
+
+        self.client.poll()
+        handled = []
+        while self.events:
+            event = self.events.popleft()
+            self._handle(event)
+            handled.append(event)
+        return handled
+
+    def move_finished(self, target):
+        """Read waiting replies without blocking. Returns True once the move to target sent by
+        start_move has ended, False while it runs. Raises ArmError if it failed or was held."""
+
+        target = tuple(target)
+        finished = None
+        for event in self.poll():
+            if event["type"] == "sync" and event["stage"] != "moving":
+                finished = event
+        if finished is None:
+            return False
+        self._finish_move(finished, target)
+        return True
 
     def _check_stage(self, what, event):
         stage = event["stage"]

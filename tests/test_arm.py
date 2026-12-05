@@ -218,6 +218,29 @@ class ArmTests(unittest.TestCase):
             self.quietly(self.arm.move_joints, target)
         self.assertEqual(self.bridge.written[-1], "hold")
 
+    def test_move_without_waiting(self):
+        self.answers = ["y"]
+        self.quietly(self.arm.enable_at_park)
+        target = self.arm.kinematics.inverse_kinematics(140, 0, 100, -90, None, current=self.arm.kinematics.pwm_to_angles(PARK_JOINTS))[0].pwm
+        self.assertTrue(self.quietly(self.arm.start_move, target))
+        self.assertTrue(self.quietly(self.arm.move_finished, target))
+        self.assertEqual(self.arm.joint_pwm(), target)
+        # Already there, so nothing is sent
+        self.assertFalse(self.quietly(self.arm.start_move, target))
+        self.assertEqual(len(self.commands("sync")), 1)
+
+    def test_held_move_without_waiting_is_reported(self):
+        self.answers = ["y"]
+        self.quietly(self.arm.enable_at_park)
+        self.bridge.ignore_sync = True
+        target = self.arm.kinematics.inverse_kinematics(140, 0, 100, -90, None, current=self.arm.kinematics.pwm_to_angles(PARK_JOINTS))[0].pwm
+        self.quietly(self.arm.start_move, target)
+        self.assertFalse(self.quietly(self.arm.move_finished, target))
+        # The bridge answers a hold during a synchronized move like this
+        self.bridge.frame("sync", "held")
+        with self.assertRaisesRegex(ArmError, "held"):
+            self.quietly(self.arm.move_finished, target)
+
     def test_grip_squeezes_then_backs_off_and_release_opens(self):
         self.answers = ["y"]
         self.quietly(self.arm.enable_at_park)
