@@ -31,7 +31,8 @@ import numpy as np
 from config import calibration_config as cal
 from config import geometry_config as geom
 from config import vision_config
-from robot.kinematics import LINKS, forward_kinematics, real_from_commanded
+from robot.joint_calibration import load_calibrations
+from robot.kinematics import LINKS, ArmKinematics, forward_kinematics, real_from_commanded
 from vision.board import GRID_MM
 from vision.camera import CameraModel, point_below
 
@@ -463,6 +464,50 @@ def solve(problem):
     return values, problem.jacobian(values), iterations
 
 
+def fit_statistics(problem, values, jacobian):
+    """(one standard deviation of each fitted value, [(name, name, correlation)] of pairs the
+    data barely separates). The residuals are already divided by the expected noise, so the
+    covariance is the inverse of JᵀJ, scaled up when the errors left are larger than expected."""
+
+    covariance = np.linalg.inv(jacobian.T @ jacobian)
+    data_residuals = np.array(problem.data_residuals(values))
+    freedom = len(data_residuals) - len(problem.names)
+    if freedom > 0:
+        scale = float(data_residuals @ data_residuals) / freedom
+        if scale > 1.0:
+            covariance = covariance * scale
+
+    std_errors = []
+    for index in range(len(problem.names)):
+        std_errors.append(math.sqrt(max(float(covariance[index][index]), 0.0)))
+
+    correlated = []
+    for first in range(len(problem.names)):
+        for second in range(first + 1, len(problem.names)):
+            product = std_errors[first] * std_errors[second]
+            if product <= 0.0:
+                continue
+            correlation = float(covariance[first][second]) / product
+            if abs(correlation) > cal.CORRELATION_WARN:
+                correlated.append((problem.names[first], problem.names[second], correlation))
+    return std_errors, correlated
+
+
+def uncorrected_angles(pwm_list):
+    """Kinematic angles of each set of S1 to S5 pulses from the calibration curves alone, without
+    any correction. The firmware limits do not matter here, so they are left open."""
+
+    limits = {}
+    for joint in geom.JOINTS:
+        limits[joint] = (float("-inf"), float("inf"))
+    kinematics = ArmKinematics(load_calibrations(), limits)
+
+    angles = []
+    for pwm in pwm_list:
+        angles.append(kinematics.pwm_to_angles(pwm))
+    return angles
+
+
 def fit_correction(measurements, raw_angles, camera, placement, fit_links=True, fit_board=True, fit_sag=False,
                    use_tilt=True):
     """Fit the correction to the measurements (validation poses are left out). Returns a FitResult."""
@@ -482,29 +527,7 @@ def fit_correction(measurements, raw_angles, camera, placement, fit_links=True, 
             len(used), len(problem.names)))
 
     values, jacobian, iterations = solve(problem)
-
-    # Spread of the fitted values. The residuals are already divided by the expected noise, so
-    # the covariance is the inverse of JᵀJ, scaled up when the errors left are larger than expected.
-    covariance = np.linalg.inv(jacobian.T @ jacobian)
-    data_residuals = np.array(problem.data_residuals(values))
-    freedom = data_count - len(problem.names)
-    scale = float(data_residuals @ data_residuals) / freedom
-    if scale > 1.0:
-        covariance = covariance * scale
-
-    std_errors = []
-    for index in range(len(problem.names)):
-        std_errors.append(math.sqrt(max(float(covariance[index][index]), 0.0)))
-
-    correlated = []
-    for first in range(len(problem.names)):
-        for second in range(first + 1, len(problem.names)):
-            product = std_errors[first] * std_errors[second]
-            if product <= 0.0:
-                continue
-            correlation = float(covariance[first][second]) / product
-            if abs(correlation) > cal.CORRELATION_WARN:
-                correlated.append((problem.names[first], problem.names[second], correlation))
+    std_errors, correlated = fit_statistics(problem, values, jacobian)
 
     model = problem.unpack(values)
     center = (placement.center_arm_mm[0] + model.board_shift_mm[0], placement.center_arm_mm[1] + model.board_shift_mm[1])

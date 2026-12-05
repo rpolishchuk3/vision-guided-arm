@@ -52,7 +52,7 @@ from robot.kinematic_correction import (CORRECTION_PATH, KinematicCorrection, sa
                                         save_kinematic_correction)
 from robot.kinematic_fit import (FitProblem, PoseMeasurement, average_samples, current_board_placement,
                                  errors_with_correction, fit_correction, load_run, measured_pitch_deg, rms_height,
-                                 rms_pitch, rms_xy, save_run, tag_center_pixel)
+                                 rms_pitch, rms_xy, save_run, tag_center_pixel, uncorrected_angles)
 from robot.kinematics import ArmKinematics
 from robot.pick_place import (PlanError, describe_waypoint, execute, offline_kinematics, park_pwm, plan_park_return,
                               step_groups)
@@ -88,18 +88,12 @@ def ask_yes(question):
 
 
 def raw_angles(measurements):
-    """Kinematic angles of each measurement's pulses, without any correction. The firmware limits
-    do not matter here, only the calibration curves, so the limits are left open."""
+    """Kinematic angles of each measurement's pulses, without any correction."""
 
-    limits = {}
-    for joint in geom.JOINTS:
-        limits[joint] = (float("-inf"), float("inf"))
-    kinematics = ArmKinematics(load_calibrations(), limits)
-
-    angles = []
+    pwm_list = []
     for measurement in measurements:
-        angles.append(kinematics.pwm_to_angles(measurement.pwm))
-    return angles
+        pwm_list.append(measurement.pwm)
+    return uncorrected_angles(pwm_list)
 
 
 def raw_error(measurement, camera, placement):
