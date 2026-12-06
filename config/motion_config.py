@@ -185,5 +185,9 @@ ENABLE_TIMEOUT_S = 3.0
 # Waiting for one synchronized move, gripper move or park to finish
 MOVE_TIMEOUT_S = 20.0
 
+# How long to wait for the bridge's reply to a pose request, used to recheck a move whose
+# reported pulses did not match the target
+POSE_TIMEOUT_S = 2.0
+
 # Pause between serial polls while waiting
 POLL_INTERVAL_S = 0.01

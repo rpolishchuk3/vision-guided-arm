@@ -58,6 +58,10 @@ class Arm:
         kind = event["type"]
         if kind == "state":
             self.pulses[int(event["motor"])] = event["pulse"]
+        elif kind == "pose":
+            # Reply to a pose request: the pulses the bridge holds for every motor
+            for motor, pulse in event["current"].items():
+                self.pulses[int(motor)] = pulse
         elif kind == "hello":
             self.motors = event["motors"]
             for motor, pulse in event["current"].items():
@@ -236,12 +240,33 @@ class Arm:
             raise ArmError("Could not send the synchronized move.")
         return True
 
+    def refresh_pose(self):
+        """Ask the bridge for every motor's pulse and wait for the reply, so the pulses kept here
+        are fresh even if a state frame was lost on the serial line."""
+
+        if not self.client.request_pose():
+            raise ArmError("Could not request the pose from the bridge.")
+
+        def pose_reply(event):
+            return event is not None and event["type"] == "pose"
+
+        self._wait_for(pose_reply, cfg.POSE_TIMEOUT_S, "the pose reply")
+
     def _finish_move(self, event, target):
         # A failed, held or stopped move raises here
         self._check_stage("Move", event)
+        if self.joint_pwm() == target:
+            return
+        # A lost state frame leaves a stale pulse behind, so compare with a fresh pose before
+        # deciding the move really ended somewhere else
+        stale = self.joint_pwm()
+        self.refresh_pose()
         if self.joint_pwm() != target:
             self.hold()
-            raise ArmError("The move finished at {} instead of {}.".format(self.joint_pwm(), target))
+            raise ArmError("The move finished at {} instead of {} (fresh pose from the bridge).".format(
+                self.joint_pwm(), target))
+        self.say("Move check: the pulses read during the move were {}, the fresh pose matches the target.".format(
+            stale))
 
     def move_joints(self, target):
         """Synchronized move of S1 to S5 to the target pulses, after checking the path clears the table."""

@@ -36,6 +36,10 @@ class FakeBridge:
             self.current[motor] = None
         self.ignore_sync = False
         self.sync_reply = None
+        # Motor whose state frame after a sync is lost, as when two frames arrive glued together
+        self.drop_state_motor = None
+        # Pulse the bridge really ends at for one motor, to simulate a move that ends elsewhere
+        self.actual_override = None
         self.text = ""
 
     @property
@@ -105,8 +109,16 @@ class FakeBridge:
             self.frame("sync", "moving")
             for index in range(5):
                 self.current[index + 1] = int(parts[6 + index])
-                self.state(index + 1)
+                if self.actual_override is not None and self.actual_override[0] == index + 1:
+                    self.current[index + 1] = self.actual_override[1]
+                if self.drop_state_motor != index + 1:
+                    self.state(index + 1)
             self.frame("sync", "done")
+        elif op == "pose":
+            values = []
+            for motor in range(1, 7):
+                values.append(self.current[motor])
+            self.frame("p", *values)
         elif op == "park":
             self.frame("park", "moving")
             for motor in self.current:
@@ -242,6 +254,30 @@ class ArmTests(unittest.TestCase):
         self.bridge.frame("sync", "held")
         with self.assertRaisesRegex(ArmError, "held"):
             self.quietly(self.arm.move_finished, target)
+
+    def target_from_park(self):
+        return self.arm.kinematics.inverse_kinematics(140, 0, 100, -60, None,
+                                                     current=self.arm.kinematics.pwm_to_angles(PARK_JOINTS))[0].pwm
+
+    def test_lost_state_frame_is_checked_against_a_fresh_pose(self):
+        self.answers = ["y"]
+        self.quietly(self.arm.enable_at_park)
+        self.bridge.drop_state_motor = 2
+        target = self.target_from_park()
+        self.quietly(self.arm.move_joints, target)
+        self.assertEqual(self.arm.joint_pwm(), target)
+        self.assertEqual(self.commands("pose"), ["pose"])
+        self.assertNotIn("hold", self.bridge.written)
+
+    def test_move_that_really_ends_elsewhere_still_aborts(self):
+        self.answers = ["y"]
+        self.quietly(self.arm.enable_at_park)
+        target = self.target_from_park()
+        self.bridge.actual_override = (3, target[2] + 40)
+        with self.assertRaisesRegex(ArmError, "fresh pose"):
+            self.quietly(self.arm.move_joints, target)
+        self.assertEqual(self.commands("pose"), ["pose"])
+        self.assertEqual(self.bridge.written[-1], "hold")
 
     def test_grip_squeezes_then_backs_off_and_release_opens(self):
         self.answers = ["y"]

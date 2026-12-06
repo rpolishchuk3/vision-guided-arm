@@ -159,10 +159,7 @@ class RobotClient:
             print('[ESP32]', line, flush=True)
             prompt |= line == '>>>'
             if line.startswith(('@', '>>> @')):
-                try:
-                    self._frame(json.loads(line[line.index('@') + 1:]))
-                except (ValueError, KeyError, TypeError, IndexError) as exc:
-                    self._status('Protocol error: ' + str(exc))
+                self._frames_in_line(line)
             elif 'Traceback' in line:
                 self._in_traceback = True
                 self._traceback = [line]
@@ -173,6 +170,31 @@ class RobotClient:
                     self._traceback.append(line)
                     self._status(line)
         return prompt
+
+    def _frames_in_line(self, line):
+        """Handle every '@' frame on one line. The bridge sometimes sends two frames glued
+        together without a newline, for example @["s", 1, 1510, false]@["s", 2, 1486, false],
+        and dropping the second one left a stale pulse behind."""
+
+        decoder = json.JSONDecoder()
+        rest = line
+        while True:
+            start = rest.find('@')
+            if start < 0:
+                # Only whitespace or a REPL prompt may follow the last frame
+                if rest.strip() not in ('', '>>>'):
+                    self._status('Protocol error: unexpected text after a frame: ' + rest.strip())
+                return
+            try:
+                packet, end = decoder.raw_decode(rest, start + 1)
+            except ValueError as exc:
+                self._status('Protocol error: ' + str(exc))
+                return
+            try:
+                self._frame(packet)
+            except (ValueError, KeyError, TypeError, IndexError) as exc:
+                self._status('Protocol error: ' + str(exc))
+            rest = rest[end:]
 
     def _advance_handshake(self, now, prompt):
         elapsed = now - self._phase_since

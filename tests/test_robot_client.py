@@ -90,6 +90,50 @@ class ClientTests(unittest.TestCase):
         self.assertFalse(self.client.ready)
         self.assertFalse(self.client.capabilities)
 
+    def poll_quietly(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.client.poll()
+
+    def test_glued_frames_on_one_line_are_all_handled(self):
+        self.handshake('sync')
+        self.events.clear()
+        self.port.incoming.extend(b'@["s", 1, 1510, false]@["s", 2, 1486, false]\r\n')
+        self.poll_quietly()
+        self.assertEqual(self.events, [dict(type='state', motor=1, pulse=1510, busy=False),
+                                       dict(type='state', motor=2, pulse=1486, busy=False)])
+
+    def test_glued_frames_after_a_prompt_and_with_spaces(self):
+        self.handshake('sync')
+        self.events.clear()
+        self.port.incoming.extend(b'>>> @["s", 3, 2000, true] @["sync", "done"]@["i", "a@b"]\n')
+        self.poll_quietly()
+        self.assertEqual(self.events, [dict(type='state', motor=3, pulse=2000, busy=True),
+                                       dict(type='sync', stage='done', motors=[]),
+                                       dict(type='info', message='a@b')])
+
+    def test_frame_split_across_reads_is_handled_once_complete(self):
+        self.handshake('sync')
+        self.events.clear()
+        self.port.incoming.extend(b'@["s", 1, 15')
+        self.poll_quietly()
+        self.assertEqual(self.events, [])
+        self.port.incoming.extend(b'10, false]@["s", 2,')
+        self.poll_quietly()
+        self.assertEqual(self.events, [])
+        self.port.incoming.extend(b' 1486, false]\r\n')
+        self.poll_quietly()
+        self.assertEqual(self.events, [dict(type='state', motor=1, pulse=1510, busy=False),
+                                       dict(type='state', motor=2, pulse=1486, busy=False)])
+
+    def test_broken_second_frame_keeps_the_first_and_reports(self):
+        self.handshake('sync')
+        self.events.clear()
+        self.port.incoming.extend(b'@["s", 1, 1510, false]@["s", 2, 14\n')
+        self.poll_quietly()
+        self.assertEqual(self.events[0], dict(type='state', motor=1, pulse=1510, busy=False))
+        self.assertEqual(self.events[1]['type'], 'status')
+        self.assertIn('Protocol error', self.events[1]['message'])
+
     def test_bootstrap_and_old_bridge_keep_manual_control_available(self):
         self.port.incoming.extend(b'>>> ')
         self.client.poll()
