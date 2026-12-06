@@ -12,7 +12,7 @@ class WristServoTests(unittest.TestCase):
         servo = object.__new__(WristServo)
         pose = SimpleNamespace(tcp=(180.0, 10.0, 50.0), pitch_deg=-90.0, roll_deg=0.0)
         servo.samples = [(pose, (100.0, 100.0))]
-        servo.settings = Mock(return_value=(1, (100, 100)))
+        servo.settings = Mock(return_value=(1, (100, 100), 20.0))
         servo.taught_settings = servo.settings()
         # Moving the camera in +X moves the orange image toward -U.
         servo.mapping = np.diag([-0.5, -0.5])

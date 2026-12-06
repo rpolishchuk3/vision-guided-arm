@@ -21,10 +21,11 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from config import vision_config as cfg
+from config.motion_config import HANDLE_TOP_MM
 from vision import board as board_geometry
 from vision.camera import point_below
 from vision.markers import BOARD_TAG_IDS, board_tags_only, create_detector, detect_tags
-from vision.pickup import orange_centers
+from vision.pickup import Piece, colored_pieces, orange_centers
 from vision.tracker import BoardTracker
 from vision.wrist import WristCalibration, WristTracker
 
@@ -232,10 +233,12 @@ def run_setup(source):
             return
 
 
-def draw_pickup_alignment(frame, pickup_pixel, grasp_z_mm):
-    targets = orange_centers(frame)
+def draw_pickup_alignment(frame, pickup_pixel, grasp_z_mm, radius_px=None):
+    targets = orange_centers(frame, radius_px)
     aim = tuple(round(value) for value in pickup_pixel)
     cv2.drawMarker(frame, aim, PURPLE, cv2.MARKER_CROSS, 30, 2)
+    if radius_px is not None:
+        cv2.circle(frame, aim, round(radius_px), PURPLE, 1)
     status = "Orange pickup center unavailable"
     if targets:
         u, v = min(targets, key=lambda p: math.dist(p, pickup_pixel))
@@ -250,7 +253,7 @@ def draw_pickup_alignment(frame, pickup_pixel, grasp_z_mm):
 
 
 def run_tracking(source, wrist_source=None, wrist_tracker=None, *, pickup_pixel=None,
-                 grasp_z_mm=None, piece_top_mm=None):
+                 grasp_z_mm=None, piece_top_mm=None, identify_pieces=False):
     """Track the board live. Click a point on the paper to print its board and arm position."""
 
     window = "Board tracking"
@@ -274,15 +277,19 @@ def run_tracking(source, wrist_source=None, wrist_tracker=None, *, pickup_pixel=
         u = x / state["scale"]
         v = y / state["scale"]
         if state["targets"]:
-            target = min(state["targets"], key=lambda p: math.dist(p, (u, v)))
-            if math.dist(target, (u, v)) * state["scale"] <= 12:
+            target = min(state["targets"], key=lambda piece: math.dist(piece.pixel, (u, v)))
+            if math.dist(target.pixel, (u, v)) * state["scale"] <= 12:
                 camera = tracker.camera()
-                if camera is not None and piece_top_mm < abs(camera.position[2, 0]):
-                    board_x, board_y = point_below(camera, *target, piece_top_mm)
-                    arm_x, arm_y = board_geometry.board_to_arm(board_x, board_y)
-                    print("Pickup arm X/Y ({:.1f}, {:.1f}) mm, grasp Z {:.1f} mm above board".format(
-                        arm_x, arm_y, grasp_z_mm))
+                if camera is None or piece_top_mm >= abs(camera.position[2, 0]):
+                    print("Pickup X/Y unavailable. Check the board tags and piece top height.")
                     return
+                board_x, board_y = point_below(camera, *target.pixel, piece_top_mm)
+                arm_x, arm_y = board_geometry.board_to_arm(board_x, board_y)
+                text = "{} pickup arm X/Y ({:.1f}, {:.1f}) mm".format(target.kind, arm_x, arm_y)
+                if grasp_z_mm is not None:
+                    text += ", grasp Z {:.1f} mm above board".format(grasp_z_mm)
+                print(text, flush=True)
+                return
         board_x, board_y = board_geometry.pixel_to_board(tracker.homography, u, v)
         arm_x, arm_y = board_geometry.board_to_arm(board_x, board_y)
         cell = board_geometry.cell_at_board(board_x, board_y)
@@ -329,11 +336,17 @@ def run_tracking(source, wrist_source=None, wrist_tracker=None, *, pickup_pixel=
             draw_grid(image, tracker.homography)
         effector_line = draw_effector(image, tracker, use_wrist=wrist_tracker is not None, height_mm=height_mm)
         click_help = "Click: board position | q: quit"
-        if pickup_pixel is not None:
-            state["targets"] = orange_centers(frame)
-            for u, v in state["targets"]:
-                cv2.circle(image, (round(u), round(v)), 8, GREEN, 2)
+        if identify_pieces:
+            state["targets"] = colored_pieces(frame)
+            click_help = "Click X or O center: pickup XY | q: quit"
+        elif pickup_pixel is not None:
+            state["targets"] = [Piece("Orange", center) for center in orange_centers(frame)]
             click_help = "Click orange center: pickup XY | q: quit"
+        for piece in state["targets"]:
+            u, v = map(round, piece.pixel)
+            cv2.circle(image, (u, v), 8, GREEN, 2)
+            if identify_pieces:
+                cv2.putText(image, piece.kind, (u + 10, v), cv2.FONT_HERSHEY_SIMPLEX, 0.8, GREEN, 2)
         draw_text(image, [tracker.status, effector_line, click_help])
 
         show(window, image, state["scale"])
@@ -346,6 +359,7 @@ def main():
     parser.add_argument("--setup", action="store_true", help="click the grid corners and save the tag layout")
     parser.add_argument("--camera", type=int, default=cfg.CAMERA_INDEX, help="OpenCV camera index")
     parser.add_argument("--image", help="use a still image instead of the camera")
+    parser.add_argument("--pieces", action="store_true", help="label red X and blue O targets in the overhead view")
     parser.add_argument("--wrist-camera", type=int, default=cfg.WRIST_CAMERA_INDEX,
                         help="OpenCV index for the wrist camera")
     parser.add_argument("--wrist-calibration", type=Path, help="enable dual-camera tracking with this .npz file")
@@ -366,8 +380,15 @@ def main():
             parser.error("grasp Z must be at or below the top of the orange cylinder")
         if min(args.pickup_pixel) < 0:
             parser.error("pickup pixel coordinates must be nonnegative")
-    elif args.grasp_z_mm is not None or args.piece_top_mm is not None:
-        parser.error("pickup heights require --pickup-pixel")
+    elif args.grasp_z_mm is not None or (args.piece_top_mm is not None and not args.pieces):
+        parser.error("grasp height requires --pickup-pixel; piece top height requires --pickup-pixel or --pieces")
+    if args.pieces:
+        if args.setup:
+            parser.error("--pieces is used after board setup")
+        if args.piece_top_mm is None:
+            args.piece_top_mm = HANDLE_TOP_MM
+        if not math.isfinite(args.piece_top_mm) or args.piece_top_mm < 0:
+            parser.error("--piece-top-mm must be finite and nonnegative")
     if args.pickup_pixel is not None or args.wrist_calibration is not None:
         if args.image is not None or args.setup:
             parser.error("dual-camera tracking requires two live cameras and an existing board layout")
@@ -396,7 +417,8 @@ def main():
             elif args.pickup_pixel is not None:
                 wrist_source = FrameSource(args.wrist_camera)
             run_tracking(source, wrist_source, wrist_tracker, pickup_pixel=args.pickup_pixel,
-                         grasp_z_mm=args.grasp_z_mm, piece_top_mm=args.piece_top_mm)
+                         grasp_z_mm=args.grasp_z_mm, piece_top_mm=args.piece_top_mm,
+                         identify_pieces=args.pieces)
     except ValueError as error:
         if wrist_source is None:
             raise

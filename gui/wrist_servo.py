@@ -4,7 +4,7 @@ import math
 import tkinter as tk
 from tkinter import ttk
 
-from config.vision_config import WRIST_CAMERA_INDEX
+from config.vision_config import PICKUP_MIN_RADIUS_PX, WRIST_CAMERA_INDEX
 
 
 class WristServo(ttk.LabelFrame):
@@ -21,7 +21,8 @@ class WristServo(ttk.LabelFrame):
         row = ttk.Frame(self)
         row.pack(fill='x')
         self.fields = []
-        for label, default in (('Camera', str(WRIST_CAMERA_INDEX)), ('Pickup U', ''), ('Pickup V', '')):
+        for label, default in (('Camera', str(WRIST_CAMERA_INDEX)), ('Pickup U', ''), ('Pickup V', ''),
+                               ('Handle radius (px)', '')):
             ttk.Label(row, text=label).pack(side='left')
             entry = ttk.Entry(row, width=5)
             entry.insert(0, default)
@@ -46,10 +47,14 @@ class WristServo(ttk.LabelFrame):
         ttk.Label(self, textvariable=self.message, wraplength=740).pack(anchor='w')
 
     def settings(self):
-        camera, u, v = (int(field.get()) for field in self.fields)
+        camera, u, v = (int(field.get()) for field in self.fields[:3])
         if min(camera, u, v) < 0:
             raise ValueError('Use nonnegative camera and pixel coordinates.')
-        return camera, (u, v)
+        radius_text = self.fields[3].get().strip().replace(',', '.')
+        radius = float(radius_text) if radius_text else None
+        if radius is not None and not (math.isfinite(radius) and radius >= PICKUP_MIN_RADIUS_PX):
+            raise ValueError(f'Enter a handle radius of at least {PICKUP_MIN_RADIUS_PX} pixels, or leave it empty.')
+        return camera, (u, v), radius
 
     def step_mm(self):
         step = float(self.step_entry.get().strip().replace(',', '.'))
@@ -57,7 +62,7 @@ class WristServo(ttk.LabelFrame):
             raise ValueError('Enter a step greater than zero and at most 2 mm.')
         return step
 
-    def observe(self, camera, pickup):
+    def observe(self, camera, pickup, radius):
         from vision.pickup import orange_centers
         from vision.viewer import FrameSource
 
@@ -74,8 +79,12 @@ class WristServo(ttk.LabelFrame):
             raise ValueError(str(exc)) from exc
         if pickup[0] >= frame.shape[1] or pickup[1] >= frame.shape[0]:
             raise ValueError('Pickup pixel is outside the wrist frame.')
-        centers = orange_centers(frame)
+        if radius is not None and radius > min(frame.shape[:2]) / 2:
+            raise ValueError('Handle radius is too large for the wrist frame.')
+        centers = orange_centers(frame, radius)
         if not centers:
+            if radius is not None:
+                raise ValueError('No orange rim detected. Check the measured radius, focus and lighting.')
             raise ValueError('No orange target detected. Check that the whole orange top is in view and lit.')
         if len(centers) > 1:
             raise ValueError(f'{len(centers)} orange targets detected. Clear other orange objects from the view.')
@@ -169,7 +178,7 @@ class WristServo(ttk.LabelFrame):
             _, _, pose = self.pose()
             if self.samples:
                 if settings != self.taught_settings:
-                    raise ValueError('Reset after changing the camera or pickup pixel.')
+                    raise ValueError('Reset after changing camera, pickup pixel or handle radius.')
                 self.check_hover(pose)
             center = self.observe(*settings)
             samples = self.samples + [(pose, center)]
@@ -210,7 +219,7 @@ class WristServo(ttk.LabelFrame):
         try:
             settings = self.settings()
             if settings != self.taught_settings:
-                raise ValueError('Camera or pickup pixel changed. Reset and teach again.')
+                raise ValueError('Camera, pickup pixel or handle radius changed. Reset and teach again.')
             start, model, pose = self.pose()
             self.check_hover(pose)
             reference = self.samples[0][0]

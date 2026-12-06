@@ -265,15 +265,21 @@ python -B -m unittest discover -s tests -v
 
 ### Orange pickup alignment
 
+Run the overhead viewer with the FireWire camera's OpenCV index. This labels the red X and blue O from the body colors around each orange pickup feature. Click the center of the piece you want to pick up and use the printed **arm X/Y** to approach at your taught hover height. The viewer assumes the orange top is 20 mm above the board unless you pass `--piece-top-mm`.
+
+```bash
+python3 -m vision.viewer --camera 0 --pieces
+```
+
 To set up the wrist camera by itself, connect its USB cable to the laptop and run this from the repository root. Try `--camera 0` if the wrist camera is the only camera connected.
 
 ```powershell
 python -m vision.setup_wrist --camera 1
 ```
 
-The preview shows the detected orange center and its pixel offset from the crosshair. Adjust the mount and focus with the wrist at pickup hover. With the jaws physically centered over a cylinder, click the orange center in the preview and copy the printed `--pickup-pixel U V` values. The setup program leaves arm motion under manual control.
+The preview shows the detected orange center and its pixel offset from the crosshair. Adjust the mount and focus with the wrist at pickup hover. With the jaws physically centered over a cylinder, left-click the center of its orange top and copy the printed `--pickup-pixel U V` values. Right-click the top rim and copy the printed radius. Use the rim measurement for the blue O, whose orange support bar can shift the center of the color blob.
 
-**Servo the arm to the orange center.** Close the setup preview to free the camera, then launch `python -m gui.robot_control`. In **Wrist alignment**, enter the same camera index and the recorded **Pickup U** and **Pickup V**.
+**Servo the arm to the orange center.** Close the setup preview to free the camera, then launch `python -m gui.robot_control`. In **Wrist alignment**, enter the same camera index and recorded **Pickup U**, **Pickup V** and **Handle radius (px)**. If the radius is left empty, the GUI uses the center of the orange color blob.
 
 1. With one stationary orange target visible at pickup hover, click **Teach**. Wait for the arm to settle fully before each teach.
 2. Jog in X using **Jog +X** or **Jog −X**, wait for the arm to settle, and click **Teach** again. Then jog in Y using **Jog +Y** or **Jog −Y**, wait, and click **Teach** a third time. **Step (mm)** starts at 0.5 mm. If a jog produces too little movement for teaching, take another jog in the same direction while the orange top stays in view. Leave the piece in place through all three samples.

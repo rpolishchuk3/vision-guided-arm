@@ -11,6 +11,19 @@ PICKUP_HSV_LOW = (5, 100, 70)
 PICKUP_HSV_HIGH = (25, 255, 255)
 PICKUP_MIN_AREA_PX = 20
 
+# Red X and blue O body colors. Red wraps around the OpenCV hue scale.
+X_HSV_RANGES = (((0, 120, 75), (4, 255, 255)), ((165, 120, 75), (179, 255, 255)))
+O_HSV_RANGE = ((90, 90, 65), (135, 255, 255))
+# Minimum colored support around an orange feature in the overhead image.
+PIECE_COLOR_FRACTION = 0.10
+PIECE_COLOR_RADIUS_FACTOR = 2.8
+# Wrist rim detection uses the radius measured at pickup hover.
+PICKUP_MIN_RADIUS_PX = 5
+PICKUP_RADIUS_TOLERANCE = 0.25
+PICKUP_ORANGE_COVERAGE = 0.8
+PICKUP_RIM_EDGE_THRESHOLD = 75
+PICKUP_RIM_VOTE_THRESHOLD = 20
+
 # Optional extra tag placed flat near the work area for close-range wrist tracking.
 WRIST_TAG_ID = 5
 WRIST_TAG_MM = 20.0

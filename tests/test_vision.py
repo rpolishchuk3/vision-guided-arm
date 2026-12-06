@@ -15,7 +15,7 @@ from config import vision_config as cfg
 from vision import board as board_geometry
 from vision.camera import locate_effector, point_below
 from vision.markers import board_tags_only, create_detector, detect_tags
-from vision.pickup import orange_centers
+from vision.pickup import colored_pieces, orange_centers
 from vision.tracker import BoardTracker
 from vision.wrist import WristCalibration, WristTracker
 
@@ -172,6 +172,25 @@ class VisionTests(unittest.TestCase):
         cv2.circle(frame, (179, 30), 12, (0, 140, 255), -1)
         self.assertEqual(orange_centers(frame), [(90.0, 60.0)])
         self.assertEqual(orange_centers(np.zeros_like(frame)), [])
+
+    def test_overhead_piece_identity_uses_body_color_around_orange(self):
+        frame = np.zeros((180, 360, 3), np.uint8)
+        cv2.line(frame, (42, 62), (98, 118), (0, 0, 255), 16)
+        cv2.line(frame, (98, 62), (42, 118), (0, 0, 255), 16)
+        cv2.circle(frame, (180, 90), 32, (255, 0, 0), 12)
+        for x in (70, 180, 290):
+            cv2.circle(frame, (x, 90), 11, (0, 140, 255), -1)
+        self.assertEqual({piece.kind: piece.pixel for piece in colored_pieces(frame)},
+                         {"X": (70.0, 90.0), "O": (180.0, 90.0)})
+
+    def test_wrist_uses_cylinder_rim_instead_of_orange_support_bar(self):
+        frame = np.zeros((180, 240, 3), np.uint8)
+        cv2.rectangle(frame, (63, 68), (193, 111), (0, 87, 165), -1)
+        cv2.circle(frame, (95, 90), 24, (0, 170, 255), -1, cv2.LINE_AA)
+        centers = orange_centers(frame, radius_px=24)
+        self.assertEqual(len(centers), 1)
+        self.assertLess(distance(centers[0], (95.0, 90.0)), 3.0)
+        self.assertGreater(distance(orange_centers(frame)[0], (95.0, 90.0)), 10.0)
 
     def test_wrist_height_fuses_with_overhead_xy_and_clears_on_occlusion(self):
         wrist_scene = Scene((110.0, 120.0, -100.0))
