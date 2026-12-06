@@ -1,12 +1,14 @@
 """Settings for scripts/calibrate_kinematics.py, the camera-based kinematic calibration.
 Lengths in mm, angles in degrees, times in seconds."""
 
+from config.geometry_config import TOOL_MM
+from config.vision_config import TAG_TO_EFFECTOR_MM
+
 # Step 1: where the wrist tag sits on the arm
 
-# Tag 4 centre above the wrist pitch axis, along the gripper axis, measured with the gripper
-# pointing down: wrist axis 125 mm and tag top 171 mm above the table. Using the wrist axis
-# instead of the grip point keeps the fit independent of TOOL_MM.
-TAG_ABOVE_WRIST_MM = 46.0
+# Signed distance from S4 toward the back of the tool along the gripper axis. The tag and TCP
+# are assumed to lie on this axis. A negative value places the tag on the TCP side of S4.
+TAG_ABOVE_WRIST_MM = TAG_TO_EFFECTOR_MM - TOOL_MM
 
 # Step 2: poses
 
