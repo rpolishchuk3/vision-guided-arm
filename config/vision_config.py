@@ -9,9 +9,13 @@ WRIST_CAMERA_INDEX = 1
 # Vertical lens-to-grip offset with the wrist pointing down, measured in mm.
 WRIST_CAMERA_ABOVE_TCP_MM = 95.0
 
-# Orange cylinder segmentation in OpenCV HSV (H is 0–179).
+# Overhead orange segmentation in OpenCV HSV (hue is 0 to 179).
 PICKUP_HSV_LOW = (5, 100, 70)
 PICKUP_HSV_HIGH = (25, 255, 255)
+# A wrist view can include deeper shadows and washed-out highlights.
+PICKUP_WRIST_MIN_VALUE = 50
+PICKUP_FADED_HSV_LOW = (7, 60, 90)
+PICKUP_FADED_HSV_HIGH = (21, 255, 255)
 PICKUP_MIN_AREA_PX = 20
 
 # Red X and blue O body colors. Red wraps around the OpenCV hue scale.

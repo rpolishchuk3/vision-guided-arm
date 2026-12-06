@@ -22,8 +22,15 @@ class WristTarget:
     has_rim: bool
 
 
-def orange_blobs(hsv, *, allow_clipped=False):
-    mask = cv2.inRange(hsv, cfg.PICKUP_HSV_LOW, cfg.PICKUP_HSV_HIGH)
+def orange_mask(hsv):
+    """Select vivid orange and faded colors close to the wrist handle's hue."""
+    vivid_low = (*cfg.PICKUP_HSV_LOW[:2], cfg.PICKUP_WRIST_MIN_VALUE)
+    vivid = cv2.inRange(hsv, vivid_low, cfg.PICKUP_HSV_HIGH)
+    faded = cv2.inRange(hsv, cfg.PICKUP_FADED_HSV_LOW, cfg.PICKUP_FADED_HSV_HIGH)
+    return cv2.bitwise_or(vivid, faded)
+
+
+def orange_blobs(mask, *, allow_clipped=False):
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -43,7 +50,7 @@ def orange_centers(frame, radius_px=None):
     """Return orange centers, using the top rim when its hover radius is known."""
     if radius_px is None:
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-        return [center for center, area in orange_blobs(hsv)]
+        return [center for center, area in orange_blobs(orange_mask(hsv))]
     return [(u, v) for u, v, radius in orange_rims(frame, radius_px, allow_edge=True)]
 
 
@@ -67,7 +74,8 @@ def coarse_orange_centers(frame, radius_px):
     rim_area = math.pi * radius_px**2
     minimum = rim_area * cfg.PICKUP_COARSE_MIN_AREA_FRACTION
     maximum = rim_area * cfg.PICKUP_COARSE_MAX_AREA_FRACTION
-    return [center for center, area in orange_blobs(hsv, allow_clipped=True) if minimum <= area <= maximum]
+    mask = orange_mask(hsv)
+    return [center for center, area in orange_blobs(mask, allow_clipped=True) if minimum <= area <= maximum]
 
 
 def stable_wrist_target(rim_samples, coarse_samples=()):
@@ -84,7 +92,7 @@ def stable_wrist_target(rim_samples, coarse_samples=()):
 def orange_rims(frame, radius_px, other_radius_px=None, *, allow_edge=False):
     """Return (u, v, radius) for orange rims within the expected size range."""
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-    orange = cv2.inRange(hsv, cfg.PICKUP_HSV_LOW, cfg.PICKUP_HSV_HIGH)
+    orange = orange_mask(hsv)
     if cv2.countNonZero(orange) < cfg.PICKUP_MIN_AREA_PX:
         return []
     gray = cv2.medianBlur(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), 5)
@@ -161,9 +169,10 @@ def colored_pieces(frame):
     red_low, red_high = (cv2.inRange(hsv, *limits) for limits in cfg.X_HSV_RANGES)
     red = cv2.bitwise_or(red_low, red_high)
     blue = cv2.inRange(hsv, *cfg.O_HSV_RANGE)
+    orange = cv2.inRange(hsv, cfg.PICKUP_HSV_LOW, cfg.PICKUP_HSV_HIGH)
     height, width = hsv.shape[:2]
     pieces = []
-    for (u, v), area in orange_blobs(hsv):
+    for (u, v), area in orange_blobs(orange):
         radius = math.ceil(cfg.PIECE_COLOR_RADIUS_FACTOR * math.sqrt(area / math.pi))
         x, y = round(u), round(v)
         if x - radius < 0 or y - radius < 0 or x + radius >= width or y + radius >= height:

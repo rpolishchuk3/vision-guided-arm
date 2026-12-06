@@ -7,7 +7,7 @@ from tkinter import ttk
 import cv2
 
 from config import vision_config as cfg
-from vision.pickup import coarse_orange_centers, orange_centers, stable_orange_center, stable_wrist_target
+from vision.pickup import coarse_orange_centers, orange_centers, orange_mask, stable_orange_center, stable_wrist_target
 from vision.viewer import GREEN, YELLOW, FrameSource, draw_pickup_alignment
 
 
@@ -30,6 +30,8 @@ class WristPreview(tk.Toplevel):
         self.protocol('WM_DELETE_WINDOW', panel.close_preview)
         self.image = ttk.Label(self, padding=6)
         self.image.pack()
+        self.show_mask = tk.BooleanVar(self, value=False)
+        ttk.Checkbutton(self, text='Show orange mask', variable=self.show_mask).pack(anchor='w', padx=6)
         self.status = ttk.Label(self, text='Opening wrist camera…', wraplength=cfg.WRIST_PREVIEW_MAX_PX, padding=6)
         self.status.pack(fill='x')
         self.pending = self.after(0, self.refresh)
@@ -72,6 +74,9 @@ class WristPreview(tk.Toplevel):
                     if len(targets) < 2:
                         targets = []
                     status = str(exc)
+            if self.show_mask.get():
+                mask = orange_mask(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV))
+                frame = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
             draw_pickup_alignment(frame, pickup, None, radius, overlay_text=False, targets=targets, target_color=color)
             scale = min(1.0, cfg.WRIST_PREVIEW_MAX_PX / max(frame.shape[:2]))
             if scale < 1.0:

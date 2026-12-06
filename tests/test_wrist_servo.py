@@ -15,6 +15,16 @@ from vision.wrist_profile import HoverPose, WristAlignment, WristProfile, load_w
 
 
 class WristServoTests(unittest.TestCase):
+    def test_hover_mismatch_lists_only_axes_that_need_correction(self):
+        servo = object.__new__(WristServo)
+        servo.reference = HoverPose((150.0, 0.0, 55.0), -90.0, -90.9)
+        current = HoverPose((151.0, 0.0, 58.0), -90.8, -88.0)
+        with self.assertRaises(ValueError) as error:
+            servo.check_hover(current)
+        self.assertIn('Z now 58.00 mm, taught 55.00 mm', str(error.exception))
+        self.assertIn('Roll now -88.00°, taught -90.90°', str(error.exception))
+        self.assertNotIn('Pitch', str(error.exception))
+
     def test_overhead_closes_its_capture_before_starting_wrist_alignment(self):
         servo = object.__new__(WristServo)
         hover = HoverPose((150.0, 0.0, 55.0), -90.0, 0.0)

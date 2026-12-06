@@ -17,8 +17,8 @@ from vision import board as board_geometry
 from vision.camera import locate_effector, point_below
 from vision.markers import board_tags_only, create_detector, detect_tags
 from vision.overhead_pickup import ApproachObservation, approach_correction, observe_approach
-from vision.pickup import (coarse_orange_centers, colored_pieces, orange_centers, orange_rims, stable_orange_center,
-                           stable_wrist_target)
+from vision.pickup import (coarse_orange_centers, colored_pieces, orange_centers, orange_mask, orange_rims,
+                           stable_orange_center, stable_wrist_target)
 from vision.rim_depth import RimDepthCheck
 from vision.tracker import BoardTracker
 from vision.wrist import WristCalibration, WristTracker
@@ -176,6 +176,18 @@ class VisionTests(unittest.TestCase):
         cv2.circle(frame, (179, 30), 12, (0, 140, 255), -1)
         self.assertEqual(orange_centers(frame), [(90.0, 60.0)])
         self.assertEqual(orange_centers(np.zeros_like(frame)), [])
+
+    def test_wrist_orange_mask_covers_shadow_and_fading_while_rejecting_red_and_gray(self):
+        hsv = np.array([[
+            [10, 185, 255],  # Cylinder in even lighting.
+            [10, 185, 60],   # Vivid orange in shadow.
+            [10, 70, 230],   # Washed-out orange.
+            [176, 234, 253],  # Red X.
+            [3, 75, 230],    # Low-saturation red.
+            [10, 30, 230],   # Nearly neutral.
+            [25, 70, 230],   # Weak color outside the faded orange range.
+        ]], dtype=np.uint8)
+        np.testing.assert_array_equal(orange_mask(hsv), [[255, 255, 255, 0, 0, 0, 0]])
 
     def test_stable_wrist_center_rejects_ambiguity_or_movement(self):
         quiet = [(90.0, 60.0)]

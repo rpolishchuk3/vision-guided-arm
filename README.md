@@ -283,6 +283,8 @@ A green marker indicates one target. Yellow markers show the candidates when sev
 
 With a saved handle radius, **Align XY** can start from a single partially visible orange patch. The preview shows it in yellow. Coarse moves are limited to 0.5 mm and hold the taught hover Z. A stable rim switches the controller to precise alignment, shown in green. Teach and final alignment use the rim, and the Z check requires the entire rim.
 
+In **Preview wrist**, turn on **Show orange mask** to inspect the color threshold. White pixels pass the threshold. The wrist detector accepts dark vivid orange and uses a narrower hue range for faded orange. A white patch with no rim lock indicates that color detection is working and the rim or saved radius still needs checking.
+
 **Servo the arm to the orange center.** Close the setup preview to free the camera, then launch `python -m gui.robot_control`. **Wrist alignment** loads the saved camera index, **Pickup U**, **Pickup V**, and **Handle radius (px)**. If the radius is left empty, the GUI uses the center of the orange color blob.
 
 1. Click **Preview wrist** in Robot Arm Control. Keep it open for all three Teach readings so you can see whether the whole rim stays in frame and Teach can reuse the same camera stream. With one stationary orange target visible at pickup hover, click **Teach**. Wait for the arm to settle fully before each reading.

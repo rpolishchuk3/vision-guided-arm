@@ -268,10 +268,17 @@ class WristServo(ttk.LabelFrame):
 
     def check_hover(self, pose):
         reference = self.reference
-        if (abs(pose.tcp[2] - reference.tcp[2]) > 1.0
-                or abs(pose.pitch_deg - reference.pitch_deg) > 1.0
-                or abs(pose.roll_deg - reference.roll_deg) > 1.0):
-            raise ValueError('Use the taught hover Z, pitch and roll.')
+        axes = (
+            ('Z', pose.tcp[2], reference.tcp[2], ' mm'),
+            ('Pitch', pose.pitch_deg, reference.pitch_deg, '°'),
+            ('Roll', pose.roll_deg, reference.roll_deg, '°'),
+        )
+        differences = [
+            f'{axis} now {current:.2f}{unit}, taught {taught:.2f}{unit}.'
+            for axis, current, taught, unit in axes if abs(current - taught) > 1.0
+        ]
+        if differences:
+            raise ValueError('Hover differs from Teach. ' + ' '.join(differences))
 
     def jog(self, dx, dy):
         if self.remaining:
