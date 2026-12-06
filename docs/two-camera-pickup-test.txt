@@ -1,0 +1,103 @@
+TWO-CAMERA PICKUP SETUP AND TEST
+Branch  wrist-pickup-experiment
+
+Run the commands from the project folder on the Linux lab computer.
+Camera 0 and camera 1 are examples. Use the actual camera indices.
+
+1. CHECK THE CAMERA VIEWS
+
+Keep servo power off for these camera checks. Resolve the earlier table
+collision and verify the physical hover before running powered motion.
+
+    v4l2-ctl --list-devices
+    python3 -m vision.viewer --camera 0 --pieces
+
+The FireWire view should show the full board and its corner ArUco tags.
+Check that the grid overlay lines up and that the viewer labels the red X
+and blue O. The overhead approach also needs to see gripper tag 4.
+Click a labeled piece to read its arm X/Y in the terminal.
+
+If the board layout needs recalibration, close the viewer and run this.
+
+    python3 -m vision.viewer --camera 0 --setup
+
+Click the four outside grid corners in any order and press S. The saved
+layout covers the printed grid. If the board moved relative to the base,
+verify the board-to-arm placement in config/vision_config.py too.
+
+2. TEACH THE WRIST CAMERA AT HOVER
+
+    python3 -m vision.setup_wrist --camera 1
+
+At a verified hover pose, with the jaws open and physically centered over
+the cylinder, left-click the center of its orange top and right-click the
+rim. Press S to save the pickup pixel and radius, then Q to exit.
+One green marker means one target. Yellow markers show multiple candidates.
+
+    python3 -m gui.robot_control
+
+Connect to the ESP32. Verify that Current estimate is available with
+S1 through S5 settled. In Wrist alignment, check the saved camera and pickup
+values. Lens above grip (mm) defaults to 95. Enter your measured vertical
+lens-to-grip offset and click Save if it differs.
+
+If the GUI says "Saved calibration loaded", skip Teach and use that hover
+pose. Otherwise leave the piece in place and record these three readings.
+
+    a. At verified hover, click Teach.
+    b. Jog in X, wait for the arm to settle, then click Teach.
+    c. Jog in Y, wait for the arm to settle, then click Teach.
+
+Use + or - to keep the full rim in frame. The default jog is 0.5 mm.
+Keep Z, pitch, and roll fixed. "Calibration ready and saved" means the
+GUI will reload the profile next time. Teach again if the mount,
+resolution, or hover setup changes.
+
+3. TEST THE OVERHEAD-TO-WRIST HANDOFF
+
+Close both camera previews before running this step. Use one piece near
+the taught pickup area and start with the jaws open at verified hover,
+pointing straight down. Keep the test within 15 mm of the wrist Teach area.
+
+In Wrist alignment, enter the FireWire camera index, select X or O, and
+click Approach and align. If several pieces have that label, enter a
+zero-based Cell r,c. The center cell is 1,1.
+
+The handoff passes if the overhead camera guides small X/Y corrections at hover. Within
+5 mm, the GUI switches to the wrist camera and finishes with "Aligned
+within ... px". If tracking fails or motion looks wrong, use Hold /
+cancel motion and check the reported reason before continuing.
+
+4. TEACH AND CHECK THE GRASP RIM FOR Z
+
+Calibrate the wrist lens once using at least eight checkerboard photos
+from varied angles at the same focus and resolution used for pickup.
+The example assumes a checkerboard with 9 by 6 inner corners.
+
+    python3 -m vision.calibrate_wrist wrist_photos wrist_camera.npz --cols 9 --rows 6
+
+Open the calibrated wrist preview.
+
+    python3 -m vision.setup_wrist --calibration wrist_camera.npz
+
+Use Cartesian Control to reach a physically verified grasp height while
+keeping the jaws open and the full rim visible. Robert's nominal grasp Z
+is 13 mm above the table. Use the verified height on your arm. Once
+stopped, press G in the preview to save the rim size at grasp, then Q.
+
+Run this for later checks.
+
+    python3 -m vision.setup_wrist --calibration wrist_camera.npz --taught-grasp
+
+While stopped, press Z. A negative correction means lower. A positive
+correction means raise. At the taught height, the estimate should be near
+zero. Check it at a second known height before relying on it. The preview
+reports the correction. Apply it in small verified steps in Cartesian
+Control. Close the preview before starting another camera-guided approach.
+
+5. VERIFY THE PICKUP
+
+After XY alignment and the Z check, hold the aligned X/Y and orientation.
+At the verified grasp height, close S6, lift a short distance, and pause.
+The pickup passes if the piece lifts off the board and stays held without
+dragging.
