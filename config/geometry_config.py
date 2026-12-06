@@ -8,6 +8,11 @@ FOREARM_MM = 100            # elbow axis to wrist pitch axis
 # Wrist pitch axis to the grip point, measured with the gripper pointing down on a real grasp:
 # wrist axis 125 mm above the table, middle of the jaw pad contact on the cylinder 12 mm above it
 TOOL_MM = 113
+# Sideways offset of the grip point from the arm plane (the vertical plane through the base axis
+# along the base heading), measured on the hardware. Positive means the grip point is to the
+# RIGHT of the arm plane, looking from the base outward along the arm. The wrist roll is fixed, so
+# the offset is always perpendicular to the base heading. Measured, never fitted.
+LATERAL_TCP_OFFSET_MM = 10.3
 
 JOINTS = (1, 2, 3, 4, 5)
 # Pulses of the reference pose, where every kinematic angle is zero: base aimed at +x (the board

@@ -8,9 +8,17 @@ import unittest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
-from config.geometry_config import BASE_HEIGHT_MM, FOREARM_MM, JOINTS, REFERENCE_PWM, TOOL_MM, UPPER_ARM_MM
+from config.geometry_config import (BASE_HEIGHT_MM, FOREARM_MM, JOINTS, LATERAL_TCP_OFFSET_MM, REFERENCE_PWM, TOOL_MM,
+                                    UPPER_ARM_MM)
 from robot.joint_calibration import load_calibrations
-from robot.kinematics import ArmKinematics, forward_kinematics
+from robot.kinematics import ArmKinematics
+from robot.kinematics import forward_kinematics as offset_forward_kinematics
+
+
+def forward_kinematics(angles_deg):
+    """The model without the sideways grip offset. KinematicsTests check the geometry inside the
+    arm plane, so they use offset 0. LateralOffsetTests check the offset."""
+    return offset_forward_kinematics(angles_deg, lateral_mm=0.0)
 
 
 REFERENCE = tuple(REFERENCE_PWM[i] for i in JOINTS)
@@ -30,7 +38,7 @@ class KinematicsTests(unittest.TestCase):
         cls.limits = dict(cls.firmware_limits)
         cls.limits[5] = (500, 2600)
         cls.calibrations = load_calibrations()
-        cls.arm = ArmKinematics(cls.calibrations, cls.limits)
+        cls.arm = ArmKinematics(cls.calibrations, cls.limits, lateral_mm=0.0)
 
     def assertPointAlmostEqual(self, point, expected, places=8):
         for value, reference in zip(point, expected):
@@ -115,7 +123,7 @@ class KinematicsTests(unittest.TestCase):
             self.arm.inverse_kinematics(TOOL_MM + 2, 0, BASE_HEIGHT_MM, 0)
         with self.assertRaisesRegex(ValueError, 'servo limits'):
             self.arm.inverse_kinematics(REACH, 0, BASE_HEIGHT_MM, 0, 100)
-        limited = ArmKinematics(self.calibrations, {**self.limits, 1: (1450, 1550)})
+        limited = ArmKinematics(self.calibrations, {**self.limits, 1: (1450, 1550)}, lateral_mm=0.0)
         turned = forward_kinematics((30, 0, 0, 0, 0))
         with self.assertRaisesRegex(ValueError, 'servo limits'):
             limited.inverse_kinematics(*turned.tcp, 0)
@@ -127,7 +135,7 @@ class KinematicsTests(unittest.TestCase):
             self.arm.inverse_kinematics(float('nan'), 0, 112, 0)
 
     def test_firmware_limits_keep_wrist_roll_at_or_below_1500(self):
-        arm = ArmKinematics(self.calibrations, self.firmware_limits)
+        arm = ArmKinematics(self.calibrations, self.firmware_limits, lateral_mm=0.0)
         highest_roll = arm.angle_limits[4][1]
         self.assertEqual(arm.angles_to_pwm((0, 90, -90, -90, highest_roll))[4], 1500)
         with self.assertRaisesRegex(ValueError, 'S5'):
@@ -166,6 +174,75 @@ class KinematicsTests(unittest.TestCase):
         self.arm.check_table(self.arm.forward_pwm(target))
         with self.assertRaisesRegex(ValueError, 'TCP.*table clearance'):
             self.arm.validate_path(start, target)
+
+
+
+class LateralOffsetTests(unittest.TestCase):
+    """The grip point LATERAL_TCP_OFFSET_MM to the right of the arm plane."""
+
+    # Targets (x, y, z, pitch) on and around the board that are inside the calibrated joint ranges
+    TARGETS = (
+        (139.0, 0.0, 60.0, -90.0),
+        (81.0, -58.0, 80.0, -90.0),
+        (150.0, 40.0, 100.0, -70.0),
+        (160.0, -40.0, 90.0, -60.0),
+        (190.0, 0.0, 80.0, -60.0),
+        (139.0, 58.0, 100.0, -70.0),
+    )
+
+    # Rounding to whole microseconds moves the grip point by up to about 0.3 mm
+    PWM_ROUNDING_MM = 0.5
+
+    @classmethod
+    def setUpClass(cls):
+        config = runpy.run_path(str(REPO_ROOT / 'esp32' / 'servo_config.py'))
+        cls.limits = {}
+        for joint, servo in config['SERVOS'].items():
+            cls.limits[joint] = (servo['min_us'], servo['max_us'])
+        cls.calibrations = load_calibrations()
+
+    def model(self, offset):
+        return ArmKinematics(self.calibrations, self.limits, lateral_mm=offset)
+
+    def test_the_configured_offset_is_the_measured_one(self):
+        self.assertEqual(LATERAL_TCP_OFFSET_MM, 10.3)
+        self.assertEqual(ArmKinematics(self.calibrations, self.limits).lateral_mm, 10.3)
+
+    def test_fk_of_ik_lands_on_the_target_with_and_without_offset(self):
+        for offset in (0.0, 10.3):
+            arm = self.model(offset)
+            for x, y, z, pitch in self.TARGETS:
+                with self.subTest(offset=offset, target=(x, y, z)):
+                    solution = arm.inverse_kinematics(x, y, z, pitch)[0]
+                    # FK of the exact IK angles lands on the target
+                    reached = offset_forward_kinematics(solution.angles_deg, arm.links, offset).tcp
+                    error = math.sqrt((reached[0] - x)**2 + (reached[1] - y)**2 + (reached[2] - z)**2)
+                    self.assertLess(error, 0.1)
+                    # FK of the commanded pulses also includes the rounding to whole microseconds
+                    commanded = arm.forward_pwm(solution.pwm).tcp
+                    error = math.sqrt((commanded[0] - x)**2 + (commanded[1] - y)**2 + (commanded[2] - z)**2)
+                    self.assertLess(error, self.PWM_ROUNDING_MM)
+
+    def test_a_right_offset_turns_the_base_left_of_the_target(self):
+        solution = self.model(10.3).inverse_kinematics(139.0, 0.0, 60.0, -90.0)[0]
+        # The arm aims asin(10.3 / 139) left of straight ahead, which is atan(10.3 / 138.6)
+        expected = math.degrees(math.asin(10.3 / 139.0))
+        self.assertAlmostEqual(solution.angles_deg[0], expected, places=6)
+        self.assertAlmostEqual(solution.angles_deg[0], math.degrees(math.atan(10.3 / 139.0)), delta=0.05)
+        self.assertGreater(solution.angles_deg[0], 4.1)
+        self.assertLess(solution.angles_deg[0], 4.3)
+
+    def test_fk_puts_the_grip_point_to_the_right_of_the_arm_plane(self):
+        # Base straight ahead: right is -y. Base turned 90 degrees left: right is +x.
+        ahead = offset_forward_kinematics((0, 0, 0, 0, 0), lateral_mm=10.3)
+        self.assertAlmostEqual(ahead.tcp[1], -10.3)
+        self.assertAlmostEqual(ahead.joints['S4'][1], 0.0)
+        left = offset_forward_kinematics((90, 0, 0, 0, 0), lateral_mm=10.3)
+        self.assertAlmostEqual(left.tcp[0], 10.3)
+
+    def test_a_target_inside_the_offset_is_refused(self):
+        with self.assertRaisesRegex(ValueError, 'sideways grip offset'):
+            self.model(10.3).inverse_kinematics(5.0, 5.0, 300.0, 90.0)
 
 
 if __name__ == '__main__':

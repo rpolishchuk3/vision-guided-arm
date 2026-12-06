@@ -45,9 +45,11 @@ def _joint_values(values):
     return values
 
 
-def forward_kinematics(angles_deg, links=LINKS):
+def forward_kinematics(angles_deg, links=LINKS, lateral_mm=geom.LATERAL_TCP_OFFSET_MM):
     """Compute TCP and joint locations from kinematic angles ordered S1 to S5.
-    links is (upper arm, forearm, tool) in mm. A kinematic correction may replace the measured ones."""
+    links is (upper arm, forearm, tool) in mm. A kinematic correction may replace the measured ones.
+    lateral_mm moves only the TCP sideways out of the arm plane, positive to the right looking
+    outward along the arm. The joints S2 to S4 stay in the arm plane."""
     a1, a2, a3, a4, a5 = _joint_values(angles_deg)
     yaw = math.radians(a1)
     cos_yaw, sin_yaw = math.cos(yaw), math.sin(yaw)
@@ -59,6 +61,13 @@ def forward_kinematics(angles_deg, links=LINKS):
         radial += length * math.cos(direction)
         z += length * math.sin(direction)
         joints[name] = (radial * cos_yaw, radial * sin_yaw, z)
+
+    # The grip point sits lateral_mm to the right of the arm plane. Looking outward along the
+    # heading (cos yaw, sin yaw), the right-hand direction is (sin yaw, -cos yaw).
+    in_plane = joints['TCP']
+    tcp_x = in_plane[0] + lateral_mm * sin_yaw
+    tcp_y = in_plane[1] - lateral_mm * cos_yaw
+    joints['TCP'] = (tcp_x, tcp_y, in_plane[2])
     return Pose(joints['TCP'], pitch, a5, joints)
 
 
@@ -81,8 +90,13 @@ class ArmKinematics:
     measurements. Its joint offsets are added to the angles the calibration curves give, and its
     link lengths replace the measured ones. Without it the model is exactly the measured one."""
 
-    def __init__(self, calibrations, servo_limits, correction=None):
+    def __init__(self, calibrations, servo_limits, correction=None, lateral_mm=None):
         self.correction = correction
+        # Sideways grip point offset used by both FK and IK, so it is applied exactly once each way
+        if lateral_mm is None:
+            self.lateral_mm = geom.LATERAL_TCP_OFFSET_MM
+        else:
+            self.lateral_mm = lateral_mm
         self.offsets = (0.0,) * len(geom.JOINTS)
         self.links = LINKS
         if correction is not None:
@@ -141,7 +155,7 @@ class ArmKinematics:
         return tuple(pwm)
 
     def forward_pwm(self, pwm):
-        return forward_kinematics(self.pwm_to_angles(pwm), self.links)
+        return forward_kinematics(self.pwm_to_angles(pwm), self.links, self.lateral_mm)
 
     def inverse_kinematics(self, x, y, z, pitch_deg, roll_deg=None, *, current=None):
         """Return valid branches ordered by least travel from current kinematic angles."""
@@ -153,15 +167,8 @@ class ArmKinematics:
         yaw_limits, shoulder_limits, elbow_limits, wrist_limits, roll_limits = self.angle_limits
         rolls = ([_clamp(preferred[4], *roll_limits)] if roll_deg is None
                  else _equivalents(roll_deg, roll_limits))
-        radial = math.hypot(x, y)
-        if radial <= EPS_MM:
-            # Base angle is free on the Z axis. Preserve the current angle if possible.
-            planes = [(_clamp(preferred[0], *yaw_limits), 0.0)]
-        else:
-            yaw = math.degrees(math.atan2(y, x))
-            planes = [(base, sign * radial)
-                      for heading, sign in ((yaw, 1), (yaw + 180, -1))
-                      for base in _equivalents(heading, yaw_limits)]
+        # radial is the reach inside the arm plane, from the base axis to below the grip point
+        planes, radial = self._arm_planes(x, y, preferred[0], yaw_limits)
 
         upper, forearm, tool = self.links
         pitch_deg = math.remainder(pitch_deg, 360)
@@ -199,6 +206,41 @@ class ArmKinematics:
             raise ValueError('No IK solution within the calibrated servo limits at this pitch and roll.')
         return sorted(solutions.values(), key=lambda s: sum((q - p)**2 for q, p in
                                                             zip(self.pwm_to_angles(s.pwm), preferred)))
+
+    def _arm_planes(self, x, y, preferred_base, yaw_limits):
+        """Base angles and signed in-plane reaches that put the grip point above (x, y).
+        Returns (planes, reach): planes is a list of (base angle in degrees, signed planar reach
+        in mm), where a negative reach means the arm reaches back over the base, and reach is the
+        unsigned planar reach. Raises ValueError when the target is too close to the base axis
+        for the sideways offset."""
+
+        offset = self.lateral_mm
+        rho = math.sqrt(x**2 + y**2)
+
+        # Step 1: no offset and a target on the base axis, so the base angle is free
+        if offset == 0 and rho <= EPS_MM:
+            # Keep the current base angle if possible
+            return [(_clamp(preferred_base, *yaw_limits), 0.0)], 0.0
+
+        # Step 2: the grip point is offset sideways, so it cannot reach within the offset of the axis
+        if rho <= abs(offset):
+            raise ValueError(f'Target is {rho:.1f} mm from the base axis, inside the {abs(offset):g} mm '
+                             'sideways grip offset, so no base angle reaches it.')
+
+        # Step 3: the reach inside the arm plane, and how far the heading turns away from the target
+        reach = math.sqrt(rho**2 - offset**2)
+        target_heading = math.degrees(math.atan2(y, x))
+        turn = math.degrees(math.asin(offset / rho))
+
+        # A grip point to the right of the arm plane needs the arm aimed left of the target, so
+        # the forward heading is target_heading + turn. Reaching back over the base turns the
+        # arm around, which puts the offset on the other side, so that heading is
+        # target_heading + 180 - turn with a negative reach.
+        planes = []
+        for heading, signed_reach in ((target_heading + turn, reach), (target_heading + 180 - turn, -reach)):
+            for base in _equivalents(heading, yaw_limits):
+                planes.append((base, signed_reach))
+        return planes, reach
 
     def check_table(self, pose):
         for name in ('S2', 'S3', 'S4', 'TCP'):
