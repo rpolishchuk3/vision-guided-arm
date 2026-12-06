@@ -33,6 +33,7 @@ class WristServo(ttk.LabelFrame):
         self.reference = None
         self.frame_size = None
         self.capture = None
+        self.preview = None
         self.pending = None
         self.expected = None
         self.remaining = 0
@@ -52,6 +53,7 @@ class WristServo(ttk.LabelFrame):
         self.offset_entry = ttk.Entry(row, width=6)
         self.offset_entry.insert(0, f'{WRIST_CAMERA_ABOVE_TCP_MM:g}')
         self.offset_entry.pack(side='left', padx=(4, 8))
+        ttk.Button(row, text='Preview wrist', command=self.open_preview).pack(side='left')
         buttons = ttk.Frame(self)
         buttons.pack(fill='x', pady=(4, 0))
         ttk.Label(buttons, text='Step (mm)').pack(side='left')
@@ -167,28 +169,45 @@ class WristServo(ttk.LabelFrame):
             raise ValueError('Enter a step greater than zero and at most 2 mm.')
         return step
 
+    def open_preview(self):
+        if self.remaining:
+            self.message.set('Wait for alignment to finish before opening the preview.')
+            return
+        if self.preview is not None:
+            self.preview.lift()
+            return
+        try:
+            from gui.wrist_preview import WristPreview
+
+            self.preview = WristPreview(self, self.settings())
+        except (ImportError, ValueError, SystemExit, tk.TclError) as exc:
+            self.message.set(str(exc))
+
+    def close_preview(self):
+        if self.preview is not None:
+            preview = self.preview
+            self.preview = None
+            preview.close()
+
     def observe(self, camera, pickup, radius):
         from vision.pickup import orange_centers
         from vision.viewer import FrameSource
 
-        if self.capture is None:
-            try:
-                self.capture = FrameSource(camera, frame_size=self.frame_size)
-            except SystemExit as exc:
-                raise ValueError(str(exc)) from exc
+        if self.preview is not None and self.preview.settings != (camera, pickup, radius):
+            raise ValueError('Wrist settings changed. Reopen Preview wrist before teaching.')
         try:
+            if self.preview is not None:
+                source = self.preview.source
+            else:
+                if self.capture is None:
+                    self.capture = FrameSource(camera, frame_size=self.frame_size)
+                source = self.capture
             # Discard buffered frames from before the hardware settled.
             for _ in range(4):
-                frame = self.capture.read()
+                frame = source.read()
         except SystemExit as exc:
             raise ValueError(str(exc)) from exc
-        frame_size = frame.shape[1], frame.shape[0]
-        if self.frame_size is not None and self.frame_size != frame_size:
-            raise ValueError('Wrist resolution changed. Restore the saved resolution or reset and teach again.')
-        if pickup[0] >= frame_size[0] or pickup[1] >= frame_size[1]:
-            raise ValueError('Pickup pixel is outside the wrist frame.')
-        if radius is not None and radius > min(frame.shape[:2]) / 2:
-            raise ValueError('Handle radius is too large for the wrist frame.')
+        frame_size = self.validate_wrist_frame(frame, pickup, radius)
         centers = orange_centers(frame, radius)
         if not centers:
             if radius is not None:
@@ -198,6 +217,16 @@ class WristServo(ttk.LabelFrame):
             raise ValueError(f'{len(centers)} orange targets detected. Clear other orange objects from the view.')
         self.frame_size = frame_size
         return centers[0]
+
+    def validate_wrist_frame(self, frame, pickup, radius):
+        frame_size = frame.shape[1], frame.shape[0]
+        if self.frame_size is not None and self.frame_size != frame_size:
+            raise ValueError('Wrist resolution changed. Restore the saved resolution or reset and teach again.')
+        if pickup[0] >= frame_size[0] or pickup[1] >= frame_size[1]:
+            raise ValueError('Pickup pixel is outside the wrist frame.')
+        if radius is not None and radius > min(frame_size) / 2:
+            raise ValueError('Handle radius is too large for the wrist frame.')
+        return frame_size
 
     def release(self):
         if self.capture is not None:
@@ -326,6 +355,7 @@ class WristServo(ttk.LabelFrame):
         if self.mapping is None or not self.app.sync_supported:
             self.message.set('Teach alignment first and connect a bridge with synchronized motion.')
             return
+        self.close_preview()
         self.remaining = 9
         self.step()
 
@@ -360,6 +390,7 @@ class WristServo(ttk.LabelFrame):
                 raise ValueError('The overhead gripper tag model requires jaws pointing straight down.')
             origin = HoverPose(pose.tcp, pose.pitch_deg, pose.roll_deg)
             self.approach = OverheadRun(BoardTracker(load_layout()), self.piece_entry.get(), cell, origin)
+            self.close_preview()
             self.capture = FrameSource(camera)
         except (ImportError, OSError, ValueError, SystemExit) as exc:
             self.stop(str(exc))

@@ -283,7 +283,7 @@ A green marker indicates one target. Yellow markers show the candidates when sev
 
 **Servo the arm to the orange center.** Close the setup preview to free the camera, then launch `python -m gui.robot_control`. **Wrist alignment** loads the saved camera index, **Pickup U**, **Pickup V**, and **Handle radius (px)**. If the radius is left empty, the GUI uses the center of the orange color blob.
 
-1. With one stationary orange target visible at pickup hover, click **Teach**. Wait for the arm to settle fully before each teach.
+1. Click **Preview wrist** in Robot Arm Control. Keep it open for all three Teach readings so you can see whether the whole rim stays in frame and Teach can reuse the same camera stream. With one stationary orange target visible at pickup hover, click **Teach**. Wait for the arm to settle fully before each reading.
 2. Jog in X using **Jog +X** or **Jog −X**, wait for the arm to settle, and click **Teach** again. Then jog in Y using **Jog +Y** or **Jog −Y**, wait, and click **Teach** a third time. **Step (mm)** starts at 0.5 mm. If a jog produces too little movement for teaching, take another jog in the same direction while the orange top stays in view. Leave the piece in place through all three samples.
 3. At the taught hover Z and orientation, bring the arm within 15 mm of the first taught position with one orange target visible. Click **Align XY**. The arm limits each commanded correction to **Step (mm)**, checks the camera again after each move, and stops within 3 pixels or when it reaches the step limit. **Hold / cancel motion** stops the sequence. Lower to the known grasp Z using Cartesian control after alignment.
 

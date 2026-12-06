@@ -30,6 +30,9 @@ PICKUP_RIM_MIN_EDGE_FRACTION = 2 / 3
 PICKUP_RIM_EDGE_TOLERANCE_PX = 2.5
 # Keep the wrist XY mapping local to where it was taught.
 WRIST_TEACH_RANGE_MM = 15.0
+# Size and refresh interval for the teaching preview inside Robot Arm Control.
+WRIST_PREVIEW_MAX_PX = 480
+WRIST_PREVIEW_INTERVAL_MS = 100
 
 # Optional extra tag placed flat near the work area for close-range wrist tracking.
 WRIST_TAG_ID = 5

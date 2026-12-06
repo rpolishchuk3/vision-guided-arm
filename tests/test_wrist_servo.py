@@ -63,11 +63,28 @@ class WristServoTests(unittest.TestCase):
     def test_saved_resolution_mismatch_rejects_camera_observation(self):
         servo = object.__new__(WristServo)
         servo.frame_size = (640, 480)
+        servo.preview = None
         servo.capture = Mock()
         servo.capture.read.return_value = np.zeros((240, 320, 3), dtype=np.uint8)
 
         with self.assertRaisesRegex(ValueError, "resolution changed"):
             servo.observe(1, (110, 120), 20.0)
+
+    def test_teach_observation_reuses_the_live_preview_camera(self):
+        servo = object.__new__(WristServo)
+        servo.frame_size = None
+        servo.capture = None
+        camera = Mock()
+        camera.read.return_value = np.zeros((240, 320, 3), dtype=np.uint8)
+        servo.preview = SimpleNamespace(settings=(1, (110, 120), 20.0), source=camera)
+        with patch("vision.viewer.FrameSource") as open_camera, patch(
+            "vision.pickup.orange_centers", return_value=[(110.0, 120.0)]
+        ):
+            self.assertEqual(servo.observe(1, (110, 120), 20.0), (110.0, 120.0))
+        open_camera.assert_not_called()
+        self.assertEqual(camera.read.call_count, 4)
+        servo.release()
+        camera.close.assert_not_called()
 
     def test_load_restores_saved_fields_and_alignment_without_teaching(self):
         servo = object.__new__(WristServo)

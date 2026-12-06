@@ -42,13 +42,16 @@ values. Lens above grip (mm) defaults to 95. Enter your measured vertical
 lens-to-grip offset and click Save if it differs.
 
 If the GUI says "Saved calibration loaded", skip Teach and use that hover
-pose. Otherwise leave the piece in place and record these three readings.
+pose. Otherwise click Preview wrist and keep it open through the jogs.
+Leave the piece in place and record these three readings.
 
     a. At verified hover, click Teach.
     b. Jog in X, wait for the arm to settle, then click Teach.
     c. Jog in Y, wait for the arm to settle, then click Teach.
 
 Use + or - to keep the full rim in frame. The default jog is 0.5 mm.
+If the rim clips the image edge, use a smaller step or the opposite
+direction. Wait for one green marker before clicking Teach.
 Keep Z, pitch, and roll fixed. "Calibration ready and saved" means the
 GUI will reload the profile next time. Teach again if the mount,
 resolution, or hover setup changes.

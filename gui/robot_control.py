@@ -177,6 +177,7 @@ class App(JointControlApp):
         if self.wrist.remaining and self.syncing:
             self.client.hold()
         self.wrist.stop('Alignment cancelled.')
+        self.wrist.close_preview()
         super().close()
 
 if __name__ == '__main__':

@@ -233,7 +233,7 @@ def run_setup(source):
             return
 
 
-def draw_pickup_alignment(frame, pickup_pixel, grasp_z_mm, radius_px=None):
+def draw_pickup_alignment(frame, pickup_pixel, grasp_z_mm, radius_px=None, *, overlay_text=True):
     targets = orange_centers(frame, radius_px)
     aim = tuple(round(value) for value in pickup_pixel)
     cv2.drawMarker(frame, aim, PURPLE, cv2.MARKER_CROSS, 30, 2)
@@ -253,7 +253,9 @@ def draw_pickup_alignment(frame, pickup_pixel, grasp_z_mm, radius_px=None):
     lines = [status]
     if grasp_z_mm is not None:
         lines.append("Configured grasp Z: {:.1f} mm above board".format(grasp_z_mm))
-    draw_text(frame, lines)
+    if overlay_text:
+        draw_text(frame, lines)
+    return status
 
 
 def run_tracking(source, wrist_source=None, wrist_tracker=None, *, pickup_pixel=None,
