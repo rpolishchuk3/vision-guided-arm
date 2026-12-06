@@ -71,6 +71,19 @@ MG996 servos everywhere and a C++ firmware, neither of which is current).
 ## Code map
 
 - `robot/client.py`: non-blocking serial client for the ESP32 bridge. Call `poll()` regularly.
+  It decodes every frame on a line (the bridge sometimes glues two together), and `Arm` checks a
+  move that ends on the wrong pulses against a fresh pose before aborting.
+- `vision/cameras.py`: the overhead camera opens only with CAP_FIREWIRE (search of indices 0 to 3
+  for the one that sees tags 0 to 3, no fallback), the wrist camera with CAP_V4L2. Captures are
+  released at exit. `python -m vision.cameras [--wrist N]` checks which camera opens.
+- `scripts/goto_point.py`: go to a typed cell or point, or a clicked board point, by a staged
+  path, then correct with the overhead camera (half the error per step, height weighted 0.3,
+  stop under 5 mm or after 6 corrections). The wrist roll is never commanded. The grip point is
+  the averaged tag 4 centre plus a fixed arm-frame offset fitted from `data/teach_points/`
+  (8.5 mm held out, the tag tilt is too biased to use). `--train` writes
+  `config/goto_correction.json` (command minus target per cell at 60 and 90 mm), `--simulate`
+  runs offline. Logic in `robot/goto.py` and `robot/goto_session.py`, settings in
+  `config/goto_config.py`, converged moves logged in `data/goto_points/`.
 - `robot/kinematics.py`: FK/IK for joints S1 to S5 using calibrated joints, plus the table
   clearance path check. Arm frame: x forward, y left, z up, mm. Pitch -90 means pointing down.
 - `robot/joint_calibration.py`, `config/joint_calibration.json`: PWM to angle curves.
