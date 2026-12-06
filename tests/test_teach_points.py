@@ -23,11 +23,12 @@ from robot.kinematic_fit import board_point_to_arm, current_board_placement, pre
 from robot.kinematics import LINKS
 from robot.pick_place import offline_kinematics, park_pwm, pitch_candidates, solve_pose
 from robot.teach_fit import (TagPose, TeachPoint, average_tag_poses, effector_errors, fit_effector, fit_teach_points,
-                             gripper_direction, load_teach_run, rms_3d, save_teach_run, true_arm_point,
+                             gripper_direction, load_teach_run, rescale_tag, rms_3d, save_teach_run, true_arm_point,
                              true_board_point)
 from vision.board import GRID_MM, cell_center_board
-from vision.camera import (EffectorCalibration, default_effector_calibration, load_effector_calibration,
-                           save_effector_calibration)
+from vision.camera import (CameraModel, EffectorCalibration, camera_from_paper_points, default_effector_calibration,
+                           load_effector_calibration, project_board_point, rescale_camera, save_effector_calibration,
+                           tag_corner_pixels, tag_pose_board)
 
 
 # The camera's board axes in the tests: z into the table, as in tests/test_vision.py
@@ -261,6 +262,74 @@ class DataFileTests(unittest.TestCase):
         self.assertIsNone(camera)
         self.assertEqual(loaded, points)
         self.assertEqual(data["points"][0]["true_arm_mm"], list(true_arm_point(placement, points[0])))
+
+
+class OldCellSizeTests(unittest.TestCase):
+    """Runs taught with a 60 mm layout on the board whose cells really measure CELL_MM."""
+
+    OLD_CELL_MM = 60.0
+
+    def true_camera(self):
+        # Looking down from CAMERA_HEIGHT_MM, tilted 8 degrees, like the overhead camera
+        angle = math.radians(8.0)
+        tilt = np.array([[1.0, 0.0, 0.0],
+                         [0.0, math.cos(angle), -math.sin(angle)],
+                         [0.0, math.sin(angle), math.cos(angle)]])
+        rotation = tilt @ np.diag([-1.0, -1.0, 1.0])
+        position = np.array([[60.0], [-20.0], [-vision_config.CAMERA_HEIGHT_MM]])
+        matrix = np.array([[660.0, 0.0, 320.0], [0.0, 660.0, 240.0], [0.0, 0.0, 1.0]])
+        return CameraModel(matrix, rotation, -rotation @ position, position)
+
+    def old_camera(self, true_camera):
+        # What setup made of the same image when it took the cells for OLD_CELL_MM: every board
+        # mm stretched by OLD_CELL_MM / CELL_MM
+        stretch = self.OLD_CELL_MM / vision_config.CELL_MM
+        board_points = []
+        image_points = []
+        for x, y in ((0.0, 0.0), (GRID_MM, 0.0), (0.0, GRID_MM), (GRID_MM, GRID_MM), (40.0, 120.0)):
+            image_points.append(project_board_point(true_camera, x, y, 0.0))
+            board_points.append((x * stretch, y * stretch))
+        return camera_from_paper_points(board_points, image_points, 640, 480)
+
+    def test_rescaled_camera_and_tag_match_the_true_ones(self):
+        true_camera = self.true_camera()
+        old_camera = self.old_camera(true_camera)
+        factor = vision_config.CELL_MM / self.OLD_CELL_MM
+        new_camera = rescale_camera(old_camera, factor)
+        self.assertTrue(np.allclose(new_camera.position, true_camera.position, atol=0.5))
+        self.assertAlmostEqual(new_camera.matrix[0][0], 660.0, delta=1.0)
+
+        # A tag 180 mm above the board, seen by the true camera, measured with the old camera
+        flat = np.diag([1.0, -1.0, -1.0])
+        center = np.array([[80.0], [95.0], [-180.0]])
+        pixels = tag_corner_pixels(true_camera, center, flat)
+        old_center, old_rotation = tag_pose_board(old_camera, pixels)
+        old_tag = TagPose(tuple(old_center.ravel()), tuple(tuple(row) for row in old_rotation), (0.0, 0.0), 1, 1,
+                          0.0, 0.0)
+        # The old camera puts it several mm wrong, the rescaled one where it is
+        self.assertGreater(float(np.linalg.norm(old_center - center)), 5.0)
+        new_tag = rescale_tag(old_camera, new_camera, old_tag, factor)
+        self.assertTrue(np.allclose(np.array(new_tag.center_mm).reshape(3, 1), center, atol=0.5))
+
+    def test_loading_converts_the_true_points_and_placement(self):
+        points = []
+        for cell in ((1, 1), (0, 2)):
+            old_true = (self.OLD_CELL_MM * (cell[1] + 0.5), self.OLD_CELL_MM * (cell[0] + 0.5), 14.0)
+            points.append(TeachPoint(cell, 14.0, (1500, 1300, 2400, 2200, 1500), old_true))
+        old_placement = current_board_placement()
+        old_placement = type(old_placement)((150.0, 0.0), old_placement.x_in_arm, old_placement.y_in_arm)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "run.json"
+            save_teach_run(path, "old", old_placement, UP_SIGN, None, None, points)
+            placement, up_sign, camera, loaded, data = load_teach_run(path)
+        self.assertEqual(data["taught_cell_mm"], self.OLD_CELL_MM)
+        self.assertEqual(placement, current_board_placement())
+        for point in loaded:
+            self.assertEqual(point.true_board_mm, true_board_point(point.cell[0], point.cell[1], 14.0))
+        # The middle cell is the configured board centre
+        middle = true_arm_point(placement, loaded[0])
+        self.assertAlmostEqual(middle[0], vision_config.BOARD_CENTER_ARM_MM[0])
+        self.assertAlmostEqual(middle[1], vision_config.BOARD_CENTER_ARM_MM[1])
 
 
 class JogTests(unittest.TestCase):

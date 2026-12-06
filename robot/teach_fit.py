@@ -28,12 +28,14 @@ import numpy as np
 
 from config import calibration_config as cal
 from config import geometry_config as geom
+from config import vision_config
 from robot.kinematic_fit import (BOARD_NAMES, OFFSET_NAMES, SAG_NAMES, BoardPlacement, FitProblem,
                                  angle_between_deg, board_point_to_arm, camera_to_dict, camera_from_dict,
-                                 direction_pitch_deg, fit_statistics, solve, unit)
+                                 current_board_placement, direction_pitch_deg, fit_statistics, solve, unit)
 from robot.kinematics import forward_kinematics
 from vision.board import cell_center_board
-from vision.camera import EffectorCalibration, effector_point_board, effector_rotation
+from vision.camera import (EffectorCalibration, effector_point_board, effector_rotation, rescale_camera,
+                           tag_corner_pixels, tag_pose_board)
 
 
 DATA_VERSION = 1
@@ -439,8 +441,65 @@ def save_teach_run(path, created, placement, up_sign, camera, effector_used, poi
             staged.unlink(missing_ok=True)
 
 
+def taught_cell_mm(points):
+    """Cell size the run was taught with, from the saved cell centres, or None without points.
+    The first runs were taught with a 60 mm layout before the cells were measured at 58 mm."""
+
+    for point in points:
+        # The cell centre's board x is CELL_MM * (col + 0.5)
+        return point.true_board_mm[0] / (point.cell[1] + 0.5)
+    return None
+
+
+def rescale_tag(old_camera, new_camera, tag, factor):
+    """A tag pose measured with old_camera, again with new_camera: the tag's corner pixels are
+    projected with the old camera and the pose is solved again. Without cameras only the board x
+    and y are scaled by factor."""
+
+    if tag is None:
+        return None
+    center = np.array(tag.center_mm, dtype=float).reshape(3, 1)
+    rotation = np.array(tag.rotation, dtype=float)
+    pose = None
+    if old_camera is not None and new_camera is not None:
+        pose = tag_pose_board(new_camera, tag_corner_pixels(old_camera, center, rotation))
+    if pose is None:
+        scaled = (tag.center_mm[0] * factor, tag.center_mm[1] * factor, tag.center_mm[2])
+        return TagPose(scaled, tag.rotation, tag.pixel, tag.samples, tag.total, tag.spread_mm, tag.tilt_spread_deg)
+    new_center = pose[0]
+    rows = []
+    for row in pose[1]:
+        rows.append(tuple(float(value) for value in row))
+    return TagPose((float(new_center[0][0]), float(new_center[1][0]), float(new_center[2][0])), tuple(rows),
+                   tag.pixel, tag.samples, tag.total, tag.spread_mm, tag.tilt_spread_deg)
+
+
+def rescale_teach_run(camera, points, taught_cell):
+    """Points taught with a layout of taught_cell mm cells, in today's board: the true points are
+    the cell centres with CELL_MM, the camera is the one the layout with CELL_MM gives, and every
+    tag pose is solved again with it. Returns (camera, points)."""
+
+    factor = vision_config.CELL_MM / taught_cell
+    new_camera = None
+    if camera is not None:
+        new_camera = rescale_camera(camera, factor)
+    converted = []
+    for point in points:
+        effector = None
+        if point.camera_effector_mm is not None:
+            effector = (point.camera_effector_mm[0] * factor, point.camera_effector_mm[1] * factor,
+                        point.camera_effector_mm[2])
+        converted.append(TeachPoint(point.cell, point.height_mm, point.pwm,
+                                    true_board_point(point.cell[0], point.cell[1], point.height_mm),
+                                    rescale_tag(camera, new_camera, point.tag, factor), effector))
+    return new_camera, converted
+
+
 def load_teach_run(path):
-    """Read a run saved by save_teach_run. Returns (placement, up_sign, camera, points, data)."""
+    """Read a run saved by save_teach_run. Returns (placement, up_sign, camera, points, data).
+    A run taught with another cell size is converted to CELL_MM (rescale_teach_run) and gets the
+    configured board placement, because its saved placement was measured with the old board.
+    data["taught_cell_mm"] then says the cell size it was taught with."""
 
     with open(path, encoding="utf-8") as file:
         data = json.load(file)
@@ -456,4 +515,11 @@ def load_teach_run(path):
             effector = tuple(saved["camera_effector_mm"])
         points.append(TeachPoint(tuple(saved["cell"]), saved["height_mm"], tuple(saved["pwm"]),
                                  tuple(saved["true_board_mm"]), tag_from_dict(saved.get("tag")), effector))
-    return placement, data["up_sign"], camera_from_dict(data.get("camera")), points, data
+    camera = camera_from_dict(data.get("camera"))
+
+    taught = taught_cell_mm(points)
+    if taught is not None and abs(taught - vision_config.CELL_MM) > cal.TEACH_CELL_SIZE_TOLERANCE_MM:
+        camera, points = rescale_teach_run(camera, points, taught)
+        placement = current_board_placement()
+        data["taught_cell_mm"] = taught
+    return placement, data["up_sign"], camera, points, data

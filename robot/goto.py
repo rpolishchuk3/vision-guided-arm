@@ -30,8 +30,9 @@ from scipy.interpolate import LinearNDInterpolator
 from scipy.spatial import QhullError
 
 from config import goto_config as cfg
-from robot.kinematic_fit import BoardPlacement, board_point_to_arm
+from robot.kinematic_fit import board_point_to_arm
 from robot.pick_place import PlanError, inside_calibration, plan_transit, solve_pose, tilt_deg
+from robot.teach_fit import load_teach_run
 from vision.board import cell_center_arm
 
 
@@ -303,26 +304,22 @@ def default_tag_offset():
 
 def teach_offset_pairs(paths):
     """(tag centre, true grip point) pairs in the arm frame from taught points files
-    (scripts/teach_points.py), using the board placement saved in each file."""
+    (scripts/teach_points.py). load_teach_run converts runs taught with another cell size, so
+    the true points are today's cell centres in today's board placement."""
 
     pairs = []
     for path in paths:
-        with open(path, encoding="utf-8") as file:
-            data = json.load(file)
-        board = data["board_placement"]
-        placement = BoardPlacement(tuple(board["center_arm_mm"]), tuple(board["x_in_arm"]), tuple(board["y_in_arm"]))
-        up_sign = data["up_sign"]
+        placement, up_sign, camera, points, data = load_teach_run(path)
 
         def to_arm(x, y, placement=placement):
             return board_point_to_arm(placement, x, y)
 
-        for point in data["points"]:
-            tag = point.get("tag")
-            if tag is None:
+        for point in points:
+            if point.tag is None:
                 continue
-            center = np.array(tag["center_mm"], dtype=float).reshape(3, 1)
-            true_x, true_y = to_arm(point["true_board_mm"][0], point["true_board_mm"][1])
-            true = (true_x, true_y, cfg.BOARD_SURFACE_Z_MM + point["true_board_mm"][2])
+            center = np.array(point.tag.center_mm, dtype=float).reshape(3, 1)
+            true_x, true_y = to_arm(point.true_board_mm[0], point.true_board_mm[1])
+            true = (true_x, true_y, cfg.BOARD_SURFACE_Z_MM + point.true_board_mm[2])
             pairs.append((tag_center_arm(up_sign, center, to_arm), true))
     return pairs
 

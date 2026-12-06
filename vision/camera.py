@@ -14,7 +14,7 @@ import cv2
 import numpy as np
 
 from config import vision_config as cfg
-from vision.board import board_tag_points
+from vision.board import GRID_MM, board_tag_points
 
 
 EFFECTOR_CALIBRATION_PATH = Path(__file__).resolve().parents[1] / "config" / cfg.EFFECTOR_CALIBRATION_FILE
@@ -49,8 +49,14 @@ def estimate_camera(board_tags, layout, frame_width, frame_height):
     board_points, image_points, used_ids = board_tag_points(board_tags, layout)
     if len(used_ids) < cfg.MIN_BOARD_TAGS:
         return None
+    return camera_from_paper_points(board_points, image_points, frame_width, frame_height)
 
-    # Board tag corners lie on the paper, at height 0
+
+def camera_from_paper_points(board_points, image_points, frame_width, frame_height):
+    """Camera from points on the paper (board mm, height 0) and their pixels, with the focal
+    length scaled until the camera height is CAMERA_HEIGHT_MM. Returns a CameraModel or None."""
+
+    # The points lie on the paper, at height 0
     object_array = []
     for point in board_points:
         object_array.append([point[0], point[1], 0.0])
@@ -85,6 +91,52 @@ def estimate_camera(board_tags, layout, frame_width, frame_height):
     return CameraModel(matrix, rotation, translation, position)
 
 
+def rescale_camera(camera, factor):
+    """The camera estimate_camera would have found with every board mm of the layout multiplied by
+    factor, for example after a layout made with the wrong cell size. Points on the paper keep
+    their pixels, and the height is again CAMERA_HEIGHT_MM."""
+
+    frame_width = 2.0 * float(camera.matrix[0][2])
+    frame_height = 2.0 * float(camera.matrix[1][2])
+
+    # Step 1: a 4 x 4 grid of paper points over the old grid, and where the old camera saw them
+    old_grid_mm = GRID_MM / factor
+    board_points = []
+    image_points = []
+    for i in range(4):
+        for j in range(4):
+            x = old_grid_mm * i / 3.0
+            y = old_grid_mm * j / 3.0
+            image_points.append(project_board_point(camera, x, y, 0.0))
+            board_points.append((x * factor, y * factor))
+
+    # Step 2: the same pixels with the scaled board points
+    return camera_from_paper_points(board_points, image_points, frame_width, frame_height)
+
+
+def tag_corner_points():
+    """The gripper tag's corners in its own frame (mm), in the order ArUco reports them."""
+
+    half = cfg.GRIPPER_TAG_MM / 2.0
+    return np.array([[-half, half, 0.0],
+                     [half, half, 0.0],
+                     [half, -half, 0.0],
+                     [-half, -half, 0.0]])
+
+
+def tag_corner_pixels(camera, center, rotation):
+    """Pixels of the gripper tag's corners for a tag pose (centre 3x1 and rotation in board axes,
+    as tag_pose_board returns them). A 4x2 array."""
+
+    pixels = []
+    for corner in tag_corner_points():
+        point_board = center + rotation @ corner.reshape(3, 1)
+        point_camera = camera.rotation @ point_board + camera.translation
+        pixel = camera.matrix @ point_camera
+        pixels.append([pixel[0][0] / pixel[2][0], pixel[1][0] / pixel[2][0]])
+    return np.array(pixels)
+
+
 def project_board_point(camera, x, y, height_mm):
     """Pixel where a point height_mm above board point (x, y) appears."""
 
@@ -116,11 +168,7 @@ def tag_pose_board(camera, tag_corners):
     points to its right edge, y to its top edge, and z out of its face, toward the camera."""
 
     # Tag corners in the tag's own frame, in the order ArUco reports them
-    half = cfg.GRIPPER_TAG_MM / 2.0
-    tag_points = np.array([[-half, half, 0.0],
-                           [half, half, 0.0],
-                           [half, -half, 0.0],
-                           [-half, -half, 0.0]])
+    tag_points = tag_corner_points()
 
     # A small square seen almost face on fits two tilts nearly equally well, mirrored about the
     # line of sight. IPPE returns both, best fit first.
