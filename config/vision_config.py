@@ -3,6 +3,22 @@
 # OpenCV index of the overhead camera
 CAMERA_INDEX = 0
 
+# USB wrist camera on the lab machine. The setup CLI and GUI can override it.
+WRIST_CAMERA_INDEX = 0
+
+# Orange pickup handle segmentation in OpenCV HSV.
+PICKUP_HSV_LOW = (5, 100, 70)
+PICKUP_HSV_HIGH = (25, 255, 255)
+PICKUP_MIN_AREA_PX = 20
+
+# Samples to discard so wrist observations use a fresh frame.
+WRIST_FLUSH_FRAMES = 4
+
+# Minimum independent travel and image displacement for the two teaching jogs.
+WRIST_TEACH_MIN_MM = 0.1
+WRIST_TEACH_MIN_PX = 3.0
+WRIST_TEACH_MAX_CONDITION = 10.0
+
 # Height of the camera lens above the table, measured with a tape
 CAMERA_HEIGHT_MM = 466.7
 

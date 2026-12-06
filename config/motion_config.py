@@ -187,3 +187,16 @@ MOVE_TIMEOUT_S = 20.0
 
 # Pause between serial polls while waiting
 POLL_INTERVAL_S = 0.01
+
+# Wrist camera alignment stays near the taught hover. Distances are in mm and angles in degrees.
+WRIST_JOG_STEP_MM = 0.5
+WRIST_JOG_MAX_MM = 2.0
+WRIST_ALIGN_RADIUS_MM = 15.0
+WRIST_ALIGN_HOVER_TOLERANCE_MM = 1.0
+WRIST_ALIGN_ANGLE_TOLERANCE_DEG = 1.0
+
+# Reobserve the wrist target after each correction and stop when centered or out of steps.
+WRIST_ALIGN_SETTLE_MS = 350
+WRIST_ALIGN_TOLERANCE_PX = 3.0
+WRIST_ALIGN_MAX_STEPS = 8
+WRIST_ALIGN_GAIN = 0.5

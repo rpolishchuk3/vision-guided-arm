@@ -54,8 +54,10 @@ class CartesianControl(ttk.LabelFrame):
                              {i: (self.app.rows[i]['lo'], self.app.rows[i]['hi']) for i in JOINTS},
                              saved_correction_or_none(self.say_once))
 
-    def settled_pwm(self):
-        if not self.app.ready or self.app.motion_locked:
+    def settled_pwm(self, *, during_alignment=False):
+        if not self.app.ready or self.app.parking or self.app.syncing:
+            return None
+        if self.app.motion_locked and not during_alignment:
             return None
         if any(row['busy'] or row['awaiting'] or row['job'] is not None for row in self.app.rows.values()):
             return None

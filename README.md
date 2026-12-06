@@ -241,6 +241,12 @@ python -m gui.robot_control
 
 Use **Connect**, then the joint sliders in PWM or calibrated degrees. Enable each joint at a pulse close to its physical position. Use the [standalone calibration app](tools/servo-calibration/README.md) to edit measured points. Both apps use `config/joint_calibration.json`. Reconnect the main app after saving new points.
 
+### Wrist alignment
+
+Run `python -m vision.setup_wrist --camera 0` with the USB wrist camera and the jaws centered above the pickup handle. Click the handle center, record the printed pickup pixel, and close the preview to free the camera. In Robot Control enter that camera index and pixel in **Wrist alignment**. With one stationary orange handle visible, click **Teach** at hover, jog in X and teach again, then jog in Y and teach a third time. Keep Z, pitch and roll fixed throughout.
+
+After `Calibration ready`, **Align XY** nudges the arm at the taught hover. It checks the camera after each move and stops within 3 pixels or after eight moves. Use **Hold / cancel motion** to cancel. Test the physical hover against independently measured heights before using live alignment. The experimental curves in `config/joint_calibration.experimental.json` are for offline comparison only.
+
 ### Park the arm
 
 **Park & Disable PWM** sends the `park` command to the ESP32. Enable all six motors using pulses close to their physical positions before parking. The ESP32 checks each parking target against its configured limits and reports any motors that need initialization. After the last trajectory finishes, it waits one second and disables PWM. **Hold / cancel motion** and **Disable all PWM** can interrupt either the movement or the wait.
