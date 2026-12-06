@@ -8,7 +8,7 @@ from config import vision_config as cfg
 
 # Board tags 0-3, plus the tag on the gripper
 BOARD_TAG_IDS = (0, 1, 2, 3)
-KNOWN_TAG_IDS = BOARD_TAG_IDS + (cfg.GRIPPER_TAG_ID,)
+KNOWN_TAG_IDS = BOARD_TAG_IDS + (cfg.GRIPPER_TAG_ID, cfg.WRIST_TAG_ID)
 
 
 def create_detector():
@@ -30,7 +30,7 @@ def create_detector():
 
 
 def detect_tags(detector, frame):
-    """Return {tag_id: 4x2 array of corner pixels} for the board and gripper tags.
+    """Return {tag_id: 4x2 array of corner pixels} for the configured tags.
     Corner order is the tag's own: top-left, top-right, bottom-right, bottom-left."""
 
     # Detection works on a grey image

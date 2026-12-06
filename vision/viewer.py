@@ -4,11 +4,13 @@
     python vision/viewer.py                   live tracking from CAMERA_INDEX
     python vision/viewer.py --camera 1        another camera
     python vision/viewer.py --image photo.jpg test on a still image
+    python -m vision.viewer --wrist-calibration wrist_camera.npz --wrist-offset-mm 45
 
 Keys are read by the camera window, not the terminal.
 """
 
 import argparse
+import math
 from pathlib import Path
 import sys
 
@@ -20,8 +22,11 @@ if not __package__:
 
 from config import vision_config as cfg
 from vision import board as board_geometry
+from vision.camera import point_below
 from vision.markers import BOARD_TAG_IDS, board_tags_only, create_detector, detect_tags
+from vision.pickup import orange_centers
 from vision.tracker import BoardTracker
+from vision.wrist import WristCalibration, WristTracker
 
 
 # Large images are shrunk to this size for display only
@@ -38,7 +43,7 @@ PURPLE = (255, 0, 255)
 class FrameSource:
     """Frames from a camera, or the same still image again and again."""
 
-    def __init__(self, camera_index, image_path):
+    def __init__(self, camera_index, image_path=None, frame_size=None):
         self.capture = None
         self.image = None
 
@@ -49,7 +54,11 @@ class FrameSource:
         else:
             self.capture = cv2.VideoCapture(camera_index)
             if not self.capture.isOpened():
+                self.capture.release()
                 raise SystemExit("Could not open camera {}".format(camera_index))
+            if frame_size is not None:
+                self.capture.set(cv2.CAP_PROP_FRAME_WIDTH, frame_size[0])
+                self.capture.set(cv2.CAP_PROP_FRAME_HEIGHT, frame_size[1])
 
     def read(self):
         if self.image is not None:
@@ -114,15 +123,18 @@ def draw_grid(image, homography):
                         cv2.FONT_HERSHEY_SIMPLEX, 0.7, RED, 2)
 
 
-def draw_effector(image, tracker):
+def draw_effector(image, tracker, *, use_wrist=False, height_mm=None):
     """Purple cross on the middle of the effector, and a status line about it."""
 
     if tracker.gripper_tag is None:
         return "Gripper tag not seen"
 
-    effector = tracker.effector()
+    if use_wrist and height_mm is None:
+        return "Effector pose unavailable - wrist Z missing"
+
+    effector = tracker.effector(height_mm=height_mm)
     if effector is None:
-        return "Gripper tag seen, board not found"
+        return "Overhead XY unavailable"
 
     u = int(round(effector.pixel[0]))
     v = int(round(effector.pixel[1]))
@@ -220,12 +232,37 @@ def run_setup(source):
             return
 
 
-def run_tracking(source):
+def draw_pickup_alignment(frame, pickup_pixel, grasp_z_mm):
+    targets = orange_centers(frame)
+    aim = tuple(round(value) for value in pickup_pixel)
+    cv2.drawMarker(frame, aim, PURPLE, cv2.MARKER_CROSS, 30, 2)
+    status = "Orange pickup center unavailable"
+    if targets:
+        u, v = min(targets, key=lambda p: math.dist(p, pickup_pixel))
+        center = (round(u), round(v))
+        cv2.circle(frame, center, 8, GREEN, 2)
+        cv2.line(frame, aim, center, GREEN, 2)
+        status = "Orange minus pickup: du {:+.1f}, dv {:+.1f} px".format(u - aim[0], v - aim[1])
+    lines = [status]
+    if grasp_z_mm is not None:
+        lines.append("Configured grasp Z: {:.1f} mm above board".format(grasp_z_mm))
+    draw_text(frame, lines)
+
+
+def run_tracking(source, wrist_source=None, wrist_tracker=None, *, pickup_pixel=None,
+                 grasp_z_mm=None, piece_top_mm=None):
     """Track the board live. Click a point on the paper to print its board and arm position."""
 
     window = "Board tracking"
     tracker = BoardTracker(board_geometry.load_layout())
-    state = {"scale": 1.0}
+    state = {"scale": 1.0, "targets": []}
+    wrist_scale = 1.0
+
+    def on_wrist_mouse(event, x, y, flags, param):
+        nonlocal pickup_pixel
+        if event == cv2.EVENT_LBUTTONDOWN:
+            pickup_pixel = (int(x / wrist_scale), int(y / wrist_scale))
+            print("Use --pickup-pixel {} {}".format(*pickup_pixel))
 
     def on_mouse(event, x, y, flags, param):
         if event != cv2.EVENT_LBUTTONDOWN:
@@ -236,6 +273,16 @@ def run_tracking(source):
 
         u = x / state["scale"]
         v = y / state["scale"]
+        if state["targets"]:
+            target = min(state["targets"], key=lambda p: math.dist(p, (u, v)))
+            if math.dist(target, (u, v)) * state["scale"] <= 12:
+                camera = tracker.camera()
+                if camera is not None and piece_top_mm < abs(camera.position[2, 0]):
+                    board_x, board_y = point_below(camera, *target, piece_top_mm)
+                    arm_x, arm_y = board_geometry.board_to_arm(board_x, board_y)
+                    print("Pickup arm X/Y ({:.1f}, {:.1f}) mm, grasp Z {:.1f} mm above board".format(
+                        arm_x, arm_y, grasp_z_mm))
+                    return
         board_x, board_y = board_geometry.pixel_to_board(tracker.homography, u, v)
         arm_x, arm_y = board_geometry.board_to_arm(board_x, board_y)
         cell = board_geometry.cell_at_board(board_x, board_y)
@@ -249,10 +296,30 @@ def run_tracking(source):
 
     cv2.namedWindow(window)
     cv2.setMouseCallback(window, on_mouse)
+    if pickup_pixel is not None:
+        cv2.namedWindow("Wrist camera")
+        cv2.setMouseCallback("Wrist camera", on_wrist_mouse)
     print("Click a point on the paper to see its position. Press q to quit.")
 
     while True:
         frame = source.read()
+        height_mm = None
+        if wrist_source is not None:
+            wrist_frame = wrist_source.read()
+            if pickup_pixel is not None:
+                if not (0 <= pickup_pixel[0] < wrist_frame.shape[1]
+                        and 0 <= pickup_pixel[1] < wrist_frame.shape[0]):
+                    raise ValueError("Pickup pixel is outside the wrist camera frame")
+                draw_pickup_alignment(wrist_frame, pickup_pixel, grasp_z_mm)
+            else:
+                wrist_tags, height_mm = wrist_tracker.update(wrist_frame)
+                draw_tags(wrist_frame, wrist_tags)
+                status = "Wrist Z unavailable - need a valid board tag"
+                if height_mm is not None:
+                    status = "Wrist Z {:.1f} mm above paper".format(height_mm)
+                draw_text(wrist_frame, [status])
+            wrist_scale = display_scale(wrist_frame)
+            show("Wrist camera", wrist_frame, wrist_scale)
         state["scale"] = display_scale(frame)
         tags = tracker.update(frame)
 
@@ -260,8 +327,14 @@ def run_tracking(source):
         draw_tags(image, tags)
         if tracker.homography is not None:
             draw_grid(image, tracker.homography)
-        effector_line = draw_effector(image, tracker)
-        draw_text(image, [tracker.status, effector_line, "Click: board position | q: quit"])
+        effector_line = draw_effector(image, tracker, use_wrist=wrist_tracker is not None, height_mm=height_mm)
+        click_help = "Click: board position | q: quit"
+        if pickup_pixel is not None:
+            state["targets"] = orange_centers(frame)
+            for u, v in state["targets"]:
+                cv2.circle(image, (round(u), round(v)), 8, GREEN, 2)
+            click_help = "Click orange center: pickup XY | q: quit"
+        draw_text(image, [tracker.status, effector_line, click_help])
 
         show(window, image, state["scale"])
         if cv2.waitKey(30) & 0xFF == ord("q"):
@@ -269,19 +342,68 @@ def run_tracking(source):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Board and effector tracking with the overhead camera")
+    parser = argparse.ArgumentParser(description="Board and effector tracking with optional wrist-camera height")
     parser.add_argument("--setup", action="store_true", help="click the grid corners and save the tag layout")
     parser.add_argument("--camera", type=int, default=cfg.CAMERA_INDEX, help="OpenCV camera index")
     parser.add_argument("--image", help="use a still image instead of the camera")
+    parser.add_argument("--wrist-camera", type=int, default=cfg.WRIST_CAMERA_INDEX,
+                        help="OpenCV index for the wrist camera")
+    parser.add_argument("--wrist-calibration", type=Path, help="enable dual-camera tracking with this .npz file")
+    parser.add_argument("--wrist-offset-mm", type=float, help="camera centre minus TCP height with jaws pointing down")
+    parser.add_argument("--pickup-pixel", type=int, nargs=2, metavar=("U", "V"),
+                        help="enable orange tracking with this wrist pickup point at hover")
+    parser.add_argument("--grasp-z-mm", type=float, help="configured jaw contact height above the board")
+    parser.add_argument("--piece-top-mm", type=float, help="orange cylinder top height above the board")
     args = parser.parse_args()
 
+    if args.pickup_pixel is not None:
+        if args.wrist_calibration is not None:
+            parser.error("choose orange pickup tracking or wrist tag height")
+        heights = (args.grasp_z_mm, args.piece_top_mm)
+        if any(height is None or not math.isfinite(height) or height < 0 for height in heights):
+            parser.error("--pickup-pixel requires nonnegative --grasp-z-mm and --piece-top-mm")
+        if args.grasp_z_mm > args.piece_top_mm:
+            parser.error("grasp Z must be at or below the top of the orange cylinder")
+        if min(args.pickup_pixel) < 0:
+            parser.error("pickup pixel coordinates must be nonnegative")
+    elif args.grasp_z_mm is not None or args.piece_top_mm is not None:
+        parser.error("pickup heights require --pickup-pixel")
+    if args.pickup_pixel is not None or args.wrist_calibration is not None:
+        if args.image is not None or args.setup:
+            parser.error("dual-camera tracking requires two live cameras and an existing board layout")
+        if args.camera == args.wrist_camera:
+            parser.error("overhead and wrist camera indices must differ")
+    if args.wrist_calibration is None and args.wrist_offset_mm is not None:
+        parser.error("--wrist-offset-mm requires --wrist-calibration")
+    wrist_tracker = None
+    if args.wrist_calibration is not None:
+        if args.wrist_offset_mm is None or not math.isfinite(args.wrist_offset_mm):
+            parser.error("--wrist-calibration requires a finite --wrist-offset-mm")
+        try:
+            calibration = WristCalibration.load(args.wrist_calibration)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            parser.error("could not load wrist calibration: {}".format(error))
+        wrist_tracker = WristTracker(calibration, args.wrist_offset_mm)
+
     source = FrameSource(args.camera, args.image)
+    wrist_source = None
     try:
         if args.setup:
             run_setup(source)
         else:
-            run_tracking(source)
+            if wrist_tracker is not None:
+                wrist_source = FrameSource(args.wrist_camera, frame_size=wrist_tracker.calibration.frame_size)
+            elif args.pickup_pixel is not None:
+                wrist_source = FrameSource(args.wrist_camera)
+            run_tracking(source, wrist_source, wrist_tracker, pickup_pixel=args.pickup_pixel,
+                         grasp_z_mm=args.grasp_z_mm, piece_top_mm=args.piece_top_mm)
+    except ValueError as error:
+        if wrist_source is None:
+            raise
+        raise SystemExit(str(error)) from error
     finally:
+        if wrist_source is not None:
+            wrist_source.close()
         source.close()
         cv2.destroyAllWindows()
 

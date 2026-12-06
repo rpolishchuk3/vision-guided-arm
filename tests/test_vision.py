@@ -15,7 +15,9 @@ from config import vision_config as cfg
 from vision import board as board_geometry
 from vision.camera import locate_effector, point_below
 from vision.markers import board_tags_only, create_detector, detect_tags
+from vision.pickup import orange_centers
 from vision.tracker import BoardTracker
+from vision.wrist import WristCalibration, WristTracker
 
 
 WIDTH = 1280
@@ -30,9 +32,9 @@ class Scene:
     """Pinhole camera CAMERA_HEIGHT_MM above the paper, looking at the board at an angle.
     Board z points into the table, so heights above the paper are negative z."""
 
-    def __init__(self):
+    def __init__(self, camera_position=(110.0, 330.0, -cfg.CAMERA_HEIGHT_MM)):
         self.matrix = np.array([[FOCAL, 0.0, WIDTH / 2], [0.0, FOCAL, HEIGHT / 2], [0.0, 0.0, 1.0]])
-        position = np.array([110.0, 330.0, -cfg.CAMERA_HEIGHT_MM])
+        position = np.array(camera_position)
         look_at = np.array([90.0, 90.0, 0.0])
 
         forward = look_at - position
@@ -162,6 +164,33 @@ class VisionTests(unittest.TestCase):
         pixel = self.scene.project([[60.0, 140.0, -160.0]])[0]
         x, y = point_below(tracker.camera(), pixel[0], pixel[1], 160.0)
         self.assertLess(distance((x, y), (60.0, 140.0)), 1.0)
+
+    def test_orange_pickup_center_ignores_other_colors_and_clipped_blobs(self):
+        frame = np.zeros((120, 180, 3), np.uint8)
+        cv2.circle(frame, (90, 60), 12, (0, 140, 255), -1)
+        cv2.circle(frame, (30, 90), 12, (255, 0, 0), -1)
+        cv2.circle(frame, (179, 30), 12, (0, 140, 255), -1)
+        self.assertEqual(orange_centers(frame), [(90.0, 60.0)])
+        self.assertEqual(orange_centers(np.zeros_like(frame)), [])
+
+    def test_wrist_height_fuses_with_overhead_xy_and_clears_on_occlusion(self):
+        wrist_scene = Scene((110.0, 120.0, -100.0))
+        calibration = WristCalibration(wrist_scene.matrix, np.zeros(5), (WIDTH, HEIGHT))
+        wrist = WristTracker(calibration, camera_above_tcp_mm=70.0)
+        frame = np.full((HEIGHT, WIDTH), 255, np.uint8)
+        wrist_scene.paste(frame, wrist_scene.tag_image(cfg.WRIST_TAG_ID),
+                          wrist_scene.square(90.0, 90.0, 0.0, cfg.WRIST_TAG_MM))
+        tags, height = wrist.update(frame)
+        self.assertEqual(set(tags), {cfg.WRIST_TAG_ID})
+        self.assertAlmostEqual(height, 30.0, delta=2.0)
+
+        x, y = 100.0, 120.0
+        tag_height = 30.0 + cfg.TAG_TO_EFFECTOR_MM
+        tracker = self.tracker_for(self.scene.render(gripper=(x, y, tag_height)))
+        effector = tracker.effector(height_mm=height)
+        self.assertEqual(effector.height_mm, height)
+        self.assertLess(distance((effector.board_x, effector.board_y), (x, y)), 3.0)
+        self.assertEqual(wrist.update(np.full_like(frame, 255)), ({}, None))
 
     def test_board_kept_when_the_arm_hides_tags(self):
         tracker = self.tracker_for(self.scene.render())

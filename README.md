@@ -263,6 +263,55 @@ The path check uses calibrated angles and the synchronized PWM profile to check 
 python -B -m unittest discover -s tests -v
 ```
 
+### Orange pickup alignment
+
+To set up the wrist camera by itself, connect its USB cable to the laptop and run this from the repository root. Try `--camera 0` if the wrist camera is the only camera connected.
+
+```powershell
+python -m vision.setup_wrist --camera 1
+```
+
+The preview shows the detected orange center and its pixel offset from the crosshair. Adjust the mount and focus with the wrist at pickup hover. With the jaws physically centered over a cylinder, click the orange center in the preview and copy the printed `--pickup-pixel U V` values. The setup program leaves arm motion under manual control.
+
+**Servo the arm to the orange center.** Close the setup preview to free the camera, then launch `python -m gui.robot_control`. In **Wrist alignment**, enter the same camera index and the recorded **Pickup U** and **Pickup V**.
+
+1. With one stationary orange target visible at pickup hover, click **Teach**. Wait for the arm to settle fully before each teach.
+2. Jog in X using **Jog +X** or **Jog −X**, wait for the arm to settle, and click **Teach** again. Then jog in Y using **Jog +Y** or **Jog −Y**, wait, and click **Teach** a third time. **Step (mm)** starts at 0.5 mm. If a jog produces too little movement for teaching, take another jog in the same direction while the orange top stays in view. Leave the piece in place through all three samples.
+3. At the taught hover Z and orientation, bring the arm within 15 mm of the first taught position with one orange target visible. Click **Align XY**. The arm limits each commanded correction to **Step (mm)**, checks the camera again after each move, and stops within 3 pixels or when it reaches the step limit. **Hold / cancel motion** stops the sequence. Lower to the known grasp Z using Cartesian control after alignment.
+
+Use this mode for X and O pieces with orange pickup cylinders. The overhead camera uses the board tags for workspace coordinates and marks orange candidates. Click a marked center to print its approximate arm X/Y. The wrist camera reports the difference between the nearest orange center and the pickup crosshair in camera pixels. Grasp Z is a configured height above the board.
+
+```powershell
+python -m vision.viewer --camera 0 --wrist-camera 1 --pickup-pixel 0 0 --piece-top-mm 15 --grasp-z-mm 12
+```
+
+Replace the example heights with the measured top of the orange cylinder and the height where the jaws should grip. If entering grasp Z in the Cartesian GUI, add the board surface height above the table.
+
+To set the crosshair, manually center the jaws over a piece at the intended hover height, with the same wrist orientation and camera resolution you will use for pickup. Click the cylinder center in the wrist window and save the printed `--pickup-pixel U V` values for the next run. Use the same hover height for alignment. Keep the intended piece nearest the crosshair and tune `PICKUP_HSV_LOW` and `PICKUP_HSV_HIGH` in `config/vision_config.py` if lighting affects detection.
+
+The viewer displays the alignment. Use the Cartesian controls to position the arm and descend after aligning.
+
+### Optional marker-based wrist Z
+
+The vision viewer combines the **overhead camera's gripper-tag image** with the **wrist camera's height above the board**. It uses the wrist height to correct the overhead X/Y estimate for perspective. The Z display is measured from the paper to the tool center point (TCP). To express it in the arm's table-based frame, add the height of the paper above the table.
+
+1. Mount the overhead camera above the board and keep gripper tag 4 visible from above. Verify `CAMERA_HEIGHT_MM` and `TAG_TO_EFFECTOR_MM` in `config/vision_config.py`. If the printed board layout has changed, run `python -m vision.viewer --setup --camera 0` once.
+2. Mount a USB camera rigidly on the wrist, aimed down so a board tag stays visible during approach. If the board's corner tags leave the frame, place an ArUco `DICT_4X4_50` tag **ID 5** flat on the same plane as the paper near the work area. Measure the black square and set `WRIST_TAG_MM` to match it (default 20 mm). The wrist can also use any of the board's corner tags, sized by `BOARD_TAG_MM`.
+3. Take at least eight unscaled checkerboard photos with the wrist camera at the resolution and focus you will use for tracking. Vary the angle, distance and location in the frame. Calibrate using the number of **inner** corners in your checkerboard. The example uses 9 by 6.
+
+```powershell
+python -m pip install opencv-contrib-python
+python -m vision.calibrate_wrist wrist_photos wrist_camera.npz --cols 9 --rows 6
+```
+
+4. With the jaws pointing straight down, measure the vertical difference between the wrist camera lens center and the TCP in millimeters. Pass a positive value if the camera is above the TCP. Replace the example offset of 45 with your measurement and adjust the two camera indices as needed.
+
+```powershell
+python -m vision.viewer --camera 0 --wrist-camera 1 --wrist-calibration wrist_camera.npz --wrist-offset-mm 45
+```
+
+Check wrist Z at measured TCP heights with the jaws pointing down. The viewer needs a valid wrist tag and a visible overhead gripper tag for a combined pose. The camera frames are read in sequence, so check the pose while the arm is stationary. This viewer displays measurements only.
+
 ### Planned application CLI
 
 ```bash

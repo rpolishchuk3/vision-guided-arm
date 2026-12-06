@@ -10,6 +10,7 @@ if not __package__:
 
 from gui.cartesian_control import CartesianControl
 from gui.joint_controls import JointControlApp
+from gui.wrist_servo import WristServo
 from robot.joint_calibration import ANGLE_JOINTS
 
 
@@ -19,9 +20,11 @@ class App(JointControlApp):
         self.parking = False
         self.syncing = False
         super().__init__(root, title='Robot arm control',
-                         subtitle='Joint control in PWM or calibrated degrees', size='960x690', minsize=(800, 615))
+                         subtitle='Joint control in PWM or calibrated degrees', size='960x770', minsize=(800, 690))
         self.cartesian = CartesianControl(self.extra_panel, self)
         self.cartesian.pack(fill='x', pady=(0, 12))
+        self.wrist = WristServo(self.extra_panel, self)
+        self.wrist.pack(fill='x', pady=(0, 12))
         self.park_button = ttk.Button(self.bottom, text='Park & Disable PWM', command=self.park, state='disabled')
         self.park_button.pack(side='left')
         self.copy = ttk.Button(self.bottom, text='Copy current pose', command=self.copy_pose, state='disabled')
@@ -43,6 +46,7 @@ class App(JointControlApp):
         self.await_pose = False
         self.parking = False
         self.syncing = False
+        self.wrist.stop('Alignment stopped because the arm disconnected.')
         self.cartesian.invalidate()
 
     def on_robot_event(self, event):
@@ -53,6 +57,7 @@ class App(JointControlApp):
             self.park_event(event['stage'], event['motors'])
         elif kind == 'sync':
             self.sync_event(event['stage'], event['motors'])
+            self.wrist.motion_event(event['stage'])
         elif kind == 'pose' and self.await_pose:
             self.await_pose = False
             values = event['current']
@@ -163,6 +168,16 @@ class App(JointControlApp):
         if any(r['busy'] or r['awaiting'] for r in self.rows.values()):
             self.status.set('Wait until all joints finish moving, then copy the pose.'); return
         self.await_pose=self.client.request_pose()
+
+    def control(self, *, hold):
+        self.wrist.stop('Alignment cancelled.')
+        super().control(hold=hold)
+
+    def close(self):
+        if self.wrist.remaining and self.syncing:
+            self.client.hold()
+        self.wrist.stop('Alignment cancelled.')
+        super().close()
 
 if __name__ == '__main__':
     root = tk.Tk()
