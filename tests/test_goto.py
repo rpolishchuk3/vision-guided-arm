@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from config import goto_config as cfg
 from robot.goto import (CorrectionTable, GotoError, ROLL_INDEX, ServoSettings, TagOffset, correction_step,
                         fit_tag_offset, horizontal_length, length, load_table, load_tag_offset, plan_correction,
-                        plan_goto, save_table, servo, subtract, table_entry, train_targets)
+                        plan_goto, plan_park_pulses, save_table, servo, subtract, table_entry, train_targets)
 from robot.goto_session import GotoSession, HoldRequested
 from robot.goto_sim import SimArm, SimClock, SimEye
 from robot.pick_place import park_pwm
@@ -18,6 +18,10 @@ from vision.board import cell_center_arm
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+# The arm straight up, as the robot GUI leaves it, with the wrist roll S5 at 1135. Its grip point
+# is 388 mm high, above every travel height.
+UPRIGHT_PWM = (1400, 1600, 1400, 1200, 1135)
 OFFSET = TagOffset((-15.0, -20.0, -172.0), 7, 7.3, 8.5, 7.3)
 
 
@@ -128,6 +132,44 @@ class PlanTests(unittest.TestCase):
     def test_unreachable_target_is_refused(self):
         with self.assertRaises(GotoError):
             plan_goto(self.arm.kinematics, park_pwm(), (400.0, 0.0, 60.0))
+
+    def test_upright_start_is_lowered_first_then_reaches_every_cell(self):
+        kinematics = self.arm.kinematics
+        self.assertGreater(kinematics.forward_pwm(UPRIGHT_PWM).tcp[2], 300.0)
+        for row in range(3):
+            for col in range(3):
+                x, y = cell_center_arm(row, col)
+                plan = plan_goto(kinematics, UPRIGHT_PWM, (x, y, 60.0), "cell")
+                self.assertTrue(plan.labels[0].startswith("lower the start"))
+                # The first step ends at a travel height, never above TRAVEL_Z_MM
+                first = kinematics.forward_pwm(plan.waypoints[0]).tcp
+                self.assertLessEqual(first[2], 150.0 + 1.0)
+                previous = UPRIGHT_PWM
+                for pulses in plan.waypoints:
+                    self.assertEqual(pulses[ROLL_INDEX], 1135)
+                    kinematics.validate_path(previous, pulses)
+                    previous = pulses
+                reached = kinematics.forward_pwm(plan.final_pwm).tcp
+                self.assertLess(length(subtract(reached, (x, y, 60.0))), 1.0)
+
+    def test_upright_start_returns_to_park_with_the_roll_unchanged(self):
+        pulses = plan_park_pulses(self.arm.kinematics, UPRIGHT_PWM)
+        self.assertLessEqual(self.arm.kinematics.forward_pwm(pulses[0]).tcp[2], 150.0 + 1.0)
+        for step_pwm in pulses:
+            self.assertEqual(step_pwm[ROLL_INDEX], 1135)
+        expected = park_pwm()[:ROLL_INDEX] + (1135,)
+        self.assertEqual(tuple(pulses[-1]), expected)
+
+    def test_simulated_session_from_upright_never_moves_the_roll(self):
+        arm = SimArm()
+        arm.pwm = UPRIGHT_PWM
+        arm.roll_pulse = 1135
+        session, eye, asked, said = session_for(arm, answers=[""])
+        result = session.go(cell_center_arm(0, 0) + (60.0,), "cell 0 0")
+        self.assertTrue(result.converged)
+        for step_pwm in plan_park_pulses(arm.kinematics, arm.joint_pwm()):
+            arm.start_move(step_pwm)
+        self.assertEqual(arm.pwm[ROLL_INDEX], 1135)
 
 
 class SessionTests(unittest.TestCase):

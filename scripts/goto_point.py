@@ -36,10 +36,10 @@ import cv2
 
 from config import goto_config as cfg
 from config import vision_config
-from robot.goto import (GotoError, keep_roll, load_table, load_tag_offset, save_table, tag_center_arm,
-                        median_point, train_targets, ROLL_INDEX, CorrectionTable)
+from robot.goto import (GotoError, load_table, load_tag_offset, plan_park_pulses, save_table, tag_center_arm,
+                        median_point, train_targets, CorrectionTable)
 from robot.goto_session import GotoSession, HoldRequested
-from robot.pick_place import PlanError, plan_park_return
+from robot.pick_place import PlanError
 from vision import board as board_geometry
 from vision import cameras
 from vision.board import cell_center_arm
@@ -296,12 +296,11 @@ def return_to_park(session):
     """Staged return to above the park pose with the wrist roll unchanged. PWM stays on."""
 
     arm = session.arm
-    roll = arm.joint_pwm()[ROLL_INDEX]
-    plan = plan_park_return(arm.kinematics, arm.joint_pwm())
-    if not session.confirm("Return to the park pose ({} steps, wrist roll unchanged).".format(len(plan.steps))):
+    pulses = plan_park_pulses(arm.kinematics, arm.joint_pwm())
+    if not session.confirm("Return to the park pose ({} steps, wrist roll unchanged).".format(len(pulses))):
         return
-    for step in plan.steps:
-        session.wait_move(keep_roll(step.pwm, roll))
+    for step_pwm in pulses:
+        session.wait_move(step_pwm)
     print("At the park pose. PWM stays on: use the robot GUI's Park & Disable to power down.")
 
 

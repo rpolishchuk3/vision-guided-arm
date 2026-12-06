@@ -489,12 +489,20 @@ def transit_at(kinematics, start_pwm, target_xyz, target_pitch, target_solution,
     return waypoints
 
 
-def plan_transit(kinematics, start_pwm, target_xyz, target_pitch, target_solution, label):
+def plan_transit(kinematics, start_pwm, target_xyz, target_pitch, target_solution, label, lowered=False):
     """Staged transit from start_pwm to target_solution, which reaches target_xyz at target_pitch.
-    Tries TRAVEL_Z_MM first and lower travel heights after. Returns the waypoints or raises PlanError."""
+    Tries TRAVEL_Z_MM first and lower travel heights after. A start above TRAVEL_Z_MM, for example
+    the arm straight up, travels at its own height when it can. Otherwise it is first lowered to a
+    travel height (lower_start) and the transit continues from there with lowered set. Returns
+    the waypoints or raises PlanError."""
 
     start_z = kinematics.forward_pwm(start_pwm).tcp[2]
-    lowest = max(start_z, target_xyz[2], cfg.TRANSIT_MIN_Z_MM)
+    if lowered:
+        # The start was just lowered to a travel height, so the travel may go further down there
+        lowest = max(target_xyz[2], cfg.TRANSIT_MIN_Z_MM)
+    else:
+        # Otherwise the travel never goes below the start, which may be just above a piece
+        lowest = max(start_z, target_xyz[2], cfg.TRANSIT_MIN_Z_MM)
     problem = None
     for travel_z in travel_heights(lowest):
         try:
@@ -502,7 +510,77 @@ def plan_transit(kinematics, start_pwm, target_xyz, target_pitch, target_solutio
         except PlanError as exc:
             if problem is None:
                 problem = exc
+
+    if not lowered and start_z > cfg.TRAVEL_Z_MM:
+        # The travel height may not go below the start, so bring the start down first. The
+        # transit after it does not lower again, so a failure ends here.
+        lowering = lower_start(kinematics, start_pwm, label)
+        rest = plan_transit(kinematics, lowering[-1].pwm, target_xyz, target_pitch, target_solution, label, True)
+        return lowering + rest
     raise PlanError("No staged path to {}. At the highest travel height: {}".format(label, problem))
+
+
+def lower_start(kinematics, start_pwm, label):
+    """Waypoints that bring a start above TRAVEL_Z_MM down to the highest reachable travel height:
+    straight down in Cartesian steps when every step is reachable, otherwise one direct joint
+    move to that height above the ready point, the board centre. The roll angle is kept.
+    Raises PlanError."""
+
+    start_angles = kinematics.pwm_to_angles(start_pwm)
+    start_pose = kinematics.forward_pwm(start_pwm)
+    x0, y0, z0 = start_pose.tcp
+    pitch0 = start_pose.pitch_deg
+    roll = start_angles[4]
+    step_label = "lower the start toward " + label
+
+    # Step 1: straight down at the start's x and y, turning gradually to a travel pitch
+    for travel_z in travel_heights(cfg.TRANSIT_MIN_Z_MM):
+        top = travel_pitch(kinematics, x0, y0, travel_z, cfg.PREFERRED_PITCH_DEG, roll, start_angles)
+        if top is None:
+            continue
+        count = max(step_count(z0 - travel_z, cfg.TRANSIT_STEP_MM),
+                    step_count(abs(top[0] - pitch0), cfg.TRANSIT_ANGLE_STEP_DEG))
+        waypoints = []
+        previous_pwm = tuple(start_pwm)
+        angles = start_angles
+        for index in range(1, count + 1):
+            fraction = index / count
+            z = interpolate(z0, travel_z, fraction)
+            pitch = interpolate(pitch0, top[0], fraction)
+            solution = solve_pose(kinematics, x0, y0, z, pitch, roll, angles)
+            if solution is None:
+                waypoints = None
+                break
+            try:
+                kinematics.validate_path(previous_pwm, solution.pwm)
+            except ValueError:
+                waypoints = None
+                break
+            waypoints.append(Waypoint(step_label, (x0, y0, z), pitch, roll, solution.pwm, False, "lower start",
+                                      solution.angles_deg))
+            previous_pwm = solution.pwm
+            angles = solution.angles_deg
+        if waypoints:
+            return waypoints
+
+    # Step 2: one joint move to the highest reachable travel height above the ready point
+    x, y = board_geometry.board_to_arm(cfg.READY_BOARD_MM[0], cfg.READY_BOARD_MM[1])
+    problem = None
+    for travel_z in travel_heights(cfg.TRANSIT_MIN_Z_MM):
+        top = travel_pitch(kinematics, x, y, travel_z, cfg.PREFERRED_PITCH_DEG, roll, start_angles)
+        if top is None:
+            continue
+        pitch, solution = top
+        try:
+            check_transit(kinematics, start_pwm, solution.pwm, step_label)
+        except PlanError as exc:
+            if problem is None:
+                problem = exc
+            continue
+        return [Waypoint(step_label, (x, y, travel_z), pitch, roll, solution.pwm, False, "lower start",
+                         solution.angles_deg)]
+    raise PlanError("{}: the start is {:.0f} mm high and cannot be lowered to a travel height ({}).".format(
+        label, z0, problem))
 
 
 def pose_warnings(kinematics, waypoint):

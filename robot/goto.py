@@ -31,7 +31,7 @@ from scipy.spatial import QhullError
 
 from config import goto_config as cfg
 from robot.kinematic_fit import board_point_to_arm
-from robot.pick_place import PlanError, inside_calibration, plan_transit, solve_pose, tilt_deg
+from robot.pick_place import PlanError, inside_calibration, plan_park_return, plan_transit, solve_pose, tilt_deg
 from robot.teach_fit import load_teach_run
 from vision.board import cell_center_arm
 
@@ -130,6 +130,23 @@ def plan_goto(kinematics, start_pwm, xyz, label="target"):
     if not inside_calibration(kinematics, pulses[-1]):
         warnings.append("Some joints at the target are outside their measured calibration points.")
     return GotoPlan(pitch, pulses, labels, warnings)
+
+
+def plan_park_pulses(kinematics, start_pwm):
+    """Pulses of the staged return to the park pose, every step with S5 at its starting pulse.
+    A start above the travel height, such as the arm straight up, is lowered first. Raises
+    GotoError."""
+
+    start_pwm = tuple(start_pwm)
+    roll_pulse = start_pwm[ROLL_INDEX]
+    try:
+        plan = plan_park_return(kinematics, start_pwm)
+    except PlanError as exc:
+        raise GotoError(str(exc)) from exc
+    pulses = []
+    for step in plan.steps:
+        pulses.append(keep_roll(step.pwm, roll_pulse))
+    return pulses
 
 
 def plan_correction(kinematics, current_pwm, xyz, pitch_deg):
