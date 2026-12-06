@@ -19,8 +19,10 @@ class App(JointControlApp):
         self.await_pose = False
         self.parking = False
         self.syncing = False
+        preferred_port = '/dev/ttyACM0' if sys.platform.startswith('linux') else None
         super().__init__(root, title='Robot arm control',
-                         subtitle='Joint control in PWM or calibrated degrees', size='960x770', minsize=(800, 690))
+                         subtitle='Joint control in PWM or calibrated degrees', size='960x770', minsize=(800, 690),
+                         preferred_port=preferred_port)
         self.cartesian = CartesianControl(self.extra_panel, self)
         self.cartesian.pack(fill='x', pady=(0, 12))
         self.wrist = WristServo(self.extra_panel, self)
