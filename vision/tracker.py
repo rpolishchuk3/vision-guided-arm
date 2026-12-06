@@ -5,7 +5,7 @@ import time
 
 from config import vision_config as cfg
 from vision import board as board_geometry
-from vision.camera import estimate_camera, locate_effector
+from vision.camera import estimate_camera, locate_effector, locate_effector_at_height
 from vision.markers import board_tags_only, create_detector, detect_tags
 
 
@@ -84,7 +84,7 @@ class BoardTracker:
             return None
         return estimate_camera(self.board_tags, self.layout, self.frame_size[0], self.frame_size[1])
 
-    def effector(self):
+    def effector(self, *, height_mm=None):
         """Effector seen in the latest frame (vision.camera.Effector), or None."""
         if self.gripper_tag is None:
             return None
@@ -92,4 +92,6 @@ class BoardTracker:
         camera = self.camera()
         if camera is None:
             return None
+        if height_mm is not None:
+            return locate_effector_at_height(camera, self.gripper_tag, height_mm)
         return locate_effector(camera, self.gripper_tag)

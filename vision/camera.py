@@ -139,3 +139,24 @@ def locate_effector(camera, tag_corners):
     pixel = project_board_point(camera, board_x, board_y, height)
 
     return Effector(board_x, board_y, height, pixel)
+
+
+def locate_effector_at_height(camera, tag_corners, height_mm):
+    """Use wrist height to intersect the overhead gripper-tag ray."""
+    # The diagonals intersect at the projected centre even under perspective.
+    corners = np.column_stack((tag_corners, np.ones(4)))
+    center = np.cross(np.cross(corners[0], corners[2]), np.cross(corners[1], corners[3]))
+    if abs(center[2]) < 1e-9:
+        return None
+
+    tag_height = height_mm + cfg.TAG_TO_EFFECTOR_MM
+    if tag_height >= abs(camera.position[2, 0]):
+        return None
+    u, v = center[:2] / center[2]
+    ray = camera.rotation.T @ np.linalg.solve(camera.matrix, [u, v, 1.0])
+    if camera.up_sign * ray[2] >= -1e-9:
+        return None
+
+    x, y = point_below(camera, u, v, tag_height)
+    pixel = project_board_point(camera, x, y, height_mm)
+    return Effector(x, y, height_mm, pixel)

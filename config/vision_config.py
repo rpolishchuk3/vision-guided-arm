@@ -3,6 +3,18 @@
 # OpenCV index of the overhead camera
 CAMERA_INDEX = 0
 
+# Default wrist camera index. The viewer can override it with --wrist-camera.
+WRIST_CAMERA_INDEX = 1
+
+# Orange cylinder segmentation in OpenCV HSV (H is 0–179).
+PICKUP_HSV_LOW = (5, 100, 70)
+PICKUP_HSV_HIGH = (25, 255, 255)
+PICKUP_MIN_AREA_PX = 20
+
+# Optional extra tag placed flat near the work area for close-range wrist tracking.
+WRIST_TAG_ID = 5
+WRIST_TAG_MM = 20.0
+
 # PLACEHOLDER: height of the camera lens above the table (measure with a tape)
 CAMERA_HEIGHT_MM = 462.5
 
