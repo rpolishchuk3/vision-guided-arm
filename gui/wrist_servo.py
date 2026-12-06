@@ -7,6 +7,9 @@ from tkinter import ttk
 from config.vision_config import WRIST_CAMERA_INDEX
 
 
+JOG_MM = 2.0
+
+
 class WristServo(ttk.LabelFrame):
     def __init__(self, parent, app):
         super().__init__(parent, text='Wrist alignment', padding=8)
@@ -29,8 +32,10 @@ class WristServo(ttk.LabelFrame):
             self.fields.append(entry)
         for label, action in (
             ('Teach', self.teach),
-            ('Jog +X', lambda: self.jog(4.0, 0.0)),
-            ('Jog +Y', lambda: self.jog(0.0, 4.0)),
+            ('Jog +X', lambda: self.jog(JOG_MM, 0.0)),
+            ('Jog −X', lambda: self.jog(-JOG_MM, 0.0)),
+            ('Jog +Y', lambda: self.jog(0.0, JOG_MM)),
+            ('Jog −Y', lambda: self.jog(0.0, -JOG_MM)),
             ('Reset', self.reset),
             ('Align XY', self.start),
         ):
@@ -105,19 +110,18 @@ class WristServo(ttk.LabelFrame):
     def jog(self, dx, dy):
         if self.remaining:
             return
-        if not self.samples or self.mapping is not None:
-            self.message.set('Use the jog buttons between Teach readings.')
-            return
         if not self.app.sync_supported:
             self.message.set('Jog requires an ESP32 bridge with synchronized motion support.')
             return
         try:
             start, model, pose = self.pose()
-            self.check_hover(pose)
-            reference = self.samples[0][0]
+            reference = pose
+            if self.samples and self.mapping is None:
+                self.check_hover(pose)
+                reference = self.samples[0][0]
             x, y = pose.tcp[:2]
             self.move_xy(start, model, x + dx, y + dy, reference)
-            self.message.set('Wait for the arm to stop, then click Teach.')
+            self.message.set('Wait for the arm to stop. Check that the orange center is in view.')
         except ValueError as exc:
             self.message.set(str(exc))
 
@@ -170,8 +174,8 @@ class WristServo(ttk.LabelFrame):
             self.samples = samples
             self.taught_settings = settings
             self.message.set((
-                'First position taught. Click Jog +X, wait, then click Teach.',
-                'Second position taught. Click Jog +Y, wait, then click Teach.',
+                'First position taught. Jog in X, wait, then click Teach.',
+                'Second position taught. Jog in Y, wait, then click Teach.',
                 'Calibration ready. Place one orange target in view and click Align XY.',
             )[len(samples) - 1])
         except (ImportError, ValueError) as exc:
