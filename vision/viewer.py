@@ -25,7 +25,7 @@ from config.motion_config import HANDLE_TOP_MM
 from vision import board as board_geometry
 from vision.camera import point_below
 from vision.markers import BOARD_TAG_IDS, board_tags_only, create_detector, detect_tags
-from vision.pickup import Piece, colored_pieces, orange_centers
+from vision.pickup import Piece, colored_pieces, largest_orange_component, orange_centers, wrist_xy_mask
 from vision.tracker import BoardTracker
 from vision.wrist import WristCalibration, WristTracker
 from vision.wrist_profile import load_wrist_color
@@ -240,20 +240,27 @@ def run_setup(source):
 
 
 def draw_pickup_alignment(frame, pickup_pixel, grasp_z_mm, radius_px=None, *, overlay_text=True, targets=None,
-                          target_color=GREEN, wrist_color=None):
+                          target_color=GREEN, wrist_color=None, min_pixels=cfg.PICKUP_COARSE_MIN_PIXELS):
     if targets is None:
-        targets = orange_centers(frame, radius_px, color=wrist_color)
-    aim = tuple(round(value) for value in pickup_pixel)
-    cv2.drawMarker(frame, aim, PURPLE, cv2.MARKER_CROSS, 30, 2)
-    if radius_px is not None:
-        cv2.circle(frame, aim, round(radius_px), PURPLE, 1)
+        mask = wrist_xy_mask(frame, color=wrist_color)
+        component, candidates = largest_orange_component(mask, min_pixels)
+        targets = [component.center] if candidates == 1 else []
+    aim = None
+    if pickup_pixel is not None:
+        aim = tuple(round(value) for value in pickup_pixel)
+        cv2.drawMarker(frame, aim, PURPLE, cv2.MARKER_CROSS, 30, 2)
+        if radius_px is not None:
+            cv2.circle(frame, aim, round(radius_px), PURPLE, 1)
     status = "Orange pickup center unavailable"
     if len(targets) == 1:
         u, v = targets[0]
         center = (round(u), round(v))
         cv2.circle(frame, center, 8, target_color, 2)
-        cv2.line(frame, aim, center, target_color, 2)
-        status = "Orange minus pickup: du {:+.1f}, dv {:+.1f} px".format(u - aim[0], v - aim[1])
+        if aim is None:
+            status = "Orange center ({:.1f}, {:.1f}) px".format(u, v)
+        else:
+            cv2.line(frame, aim, center, target_color, 2)
+            status = "Orange minus pickup: du {:+.1f}, dv {:+.1f} px".format(u - pickup_pixel[0], v - pickup_pixel[1])
     elif len(targets) > 1:
         for u, v in targets:
             cv2.circle(frame, (round(u), round(v)), 8, YELLOW, 2)

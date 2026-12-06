@@ -122,7 +122,9 @@ def main():
             if radius_px is not None:
                 label = "Pickup ({}, {}) | Radius {:.1f} px".format(*aim, radius_px)
             image = frame.copy()
-            draw_pickup_alignment(image, aim, grasp_z_mm=None, radius_px=radius_px, wrist_color=color)
+            min_pixels = saved.coarse_min_pixels if saved is not None else cfg.PICKUP_COARSE_MIN_PIXELS
+            draw_pickup_alignment(image, aim, grasp_z_mm=None, radius_px=radius_px, wrist_color=color,
+                                  min_pixels=min_pixels)
             draw_text(image, ["", "{}x{} | {} | s: save | q: quit".format(width, height, label), depth_status])
             show(window, image, scale)
             key = cv2.waitKey(30) & 0xFF
@@ -161,6 +163,9 @@ def main():
                         current = replace(profile, camera_above_tcp_mm=offset)
                     else:
                         current = replace(current, coarse_min_pixels=profile.coarse_min_pixels)
+                        if (current.settings[:2] == profile.settings[:2] and frame_size == profile.frame_size
+                                and profile.alignment is not None and profile.alignment.pickup_centroid is not None):
+                            current = replace(current, alignment=profile.alignment, grasp_radius_px=profile.grasp_radius_px)
                 try:
                     save_wrist_profile(current)
                 except (OSError, ValueError) as exc:

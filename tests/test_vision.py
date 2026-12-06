@@ -17,8 +17,9 @@ from vision import board as board_geometry
 from vision.camera import CameraModel, locate_effector, locate_effector_from_tag_pose, point_below
 from vision.markers import board_tags_only, create_detector, detect_tags
 from vision.overhead_pickup import ApproachObservation, approach_correction, observe_approach, observe_overhead_piece
-from vision.pickup import (coarse_orange_centers, coarse_orange_patches, colored_pieces, orange_centers, orange_mask,
-                           orange_rims, sample_wrist_color, stable_orange_center, stable_wrist_target, wrist_orange_mask)
+from vision.pickup import (OrangeTargetUnavailable, WristCentroidWindow, coarse_orange_centers, coarse_orange_patches,
+                           colored_pieces, largest_orange_component, orange_centers, orange_mask, orange_rims,
+                           sample_wrist_color, stable_orange_center, wrist_orange_mask, wrist_xy_mask)
 from vision.rim_depth import RimDepthCheck
 from vision.tracker import BoardTracker
 from vision.wrist import WristCalibration, WristTracker
@@ -279,22 +280,74 @@ class VisionTests(unittest.TestCase):
                     self.assertEqual(orange_centers(frame, radius_px=26), expected)
                     self.assertEqual(orange_rims(frame, radius_px=26), [])
 
-    def test_wrist_acquires_clipped_color_then_prefers_the_rim(self):
+    def test_wrist_centroid_detects_a_clipped_handle_without_a_rim(self):
         frame = np.zeros((180, 240, 3), np.uint8)
         cv2.circle(frame, (4, 90), 25, (105, 145, 225), -1, cv2.LINE_AA)
-        coarse = coarse_orange_centers(frame, 25)
-        self.assertEqual(len(coarse), 1)
-        self.assertLess(coarse[0][0], 25)
-        self.assertEqual(orange_centers(frame, 25), [])
-        acquired = stable_wrist_target([[]] * 7, [coarse] * 7)
-        self.assertFalse(acquired.has_rim)
+        component, count = largest_orange_component(wrist_xy_mask(frame), 200)
+        self.assertEqual(count, 1)
+        self.assertTrue(component.clipped)
+        self.assertLess(component.center[0], 25)
+        self.assertEqual(orange_rims(frame, 25), [])
+        history = WristCentroidWindow()
+        for _ in range(3):
+            history.add(component, count)
+        self.assertEqual(history.stable_center(), component.center)
 
-        rim = [(40.0, 90.0)]
-        refined = stable_wrist_target([rim] * 3, [coarse] * 7)
-        self.assertTrue(refined.has_rim)
-        self.assertEqual(refined.center, rim[0])
-        with self.assertRaisesRegex(ValueError, "2 orange candidates"):
-            stable_wrist_target([[]] * 7, [[(40, 90), (175, 90)]] * 7)
+    def test_wrist_xy_counts_only_pixels_in_the_largest_component(self):
+        mask = np.zeros((40, 60), np.uint8)
+        mask[10:20, 4:14] = 255
+        mask[10:15, 14:24] = 255
+        mask[22:30, 35:47] = 255
+        component, count = largest_orange_component(mask, 100)
+        self.assertEqual(count, 1)
+        self.assertEqual(component.area, 150)
+        self.assertAlmostEqual(component.center[0], (100 * 8.5 + 50 * 18.5) / 150)
+        self.assertAlmostEqual(component.center[1], (100 * 14.5 + 50 * 12.0) / 150)
+        self.assertEqual(largest_orange_component(mask, 160)[1], 0)
+
+    def test_wrist_centroid_tracks_rotated_x_and_o_bodies_without_rim_detection(self):
+        center = (120, 90)
+        for piece in ('X', 'O'):
+            with self.subTest(piece=piece):
+                body = np.zeros((180, 240, 3), np.uint8)
+                if piece == 'X':
+                    cv2.line(body, (78, 48), (162, 132), (0, 0, 255), 16)
+                    cv2.line(body, (78, 132), (162, 48), (0, 0, 255), 16)
+                else:
+                    cv2.circle(body, center, 45, (255, 0, 0), 16)
+                cv2.circle(body, center, 25, (0, 140, 255), -1)
+                history = WristCentroidWindow()
+                for angle in (0, 30, 90, 150):
+                    rotation = cv2.getRotationMatrix2D(center, angle, 1)
+                    frame = cv2.warpAffine(body, rotation, (240, 180))
+                    history.add(*largest_orange_component(wrist_xy_mask(frame), 200))
+                self.assertLess(distance(history.stable_center(), center), 0.5)
+
+    def test_wrist_centroid_history_resets_after_loss_or_target_change(self):
+        def at(x):
+            mask = np.zeros((120, 240), np.uint8)
+            cv2.circle(mask, (x, 60), 20, 255, -1)
+            return largest_orange_component(mask, 200)
+
+        history = WristCentroidWindow()
+        for x in (78, 80, 82):
+            history.add(*at(x))
+        self.assertEqual(history.stable_center(), (80, 60))
+        self.assertEqual(history.estimate()[1], 2)
+        history.add(*at(87))
+        with self.assertRaisesRegex(OrangeTargetUnavailable, 'unstable'):
+            history.stable_center()
+        history.add(None, 0)
+        with self.assertRaisesRegex(OrangeTargetUnavailable, 'not detected'):
+            history.stable_center()
+        history.add(*at(80))
+        history.add(*at(80))
+        history.add(*at(180))
+        self.assertEqual(list(history.samples), [(180, 60)])
+        history.add(at(180)[0], 2)
+        self.assertFalse(history.samples)
+        with self.assertRaisesRegex(ValueError, '2 orange candidates'):
+            history.stable_center()
 
     def test_wrist_coarse_rejects_long_thin_edges_but_accepts_clipped_fragments(self):
         frame = np.zeros((160, 240, 3), np.uint8)

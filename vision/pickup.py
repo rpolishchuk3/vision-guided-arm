@@ -1,5 +1,6 @@
 """Find orange pickup features and identify colored tic-tac-toe pieces."""
 
+from collections import deque
 from dataclasses import dataclass
 import math
 from statistics import median
@@ -17,14 +18,88 @@ class Piece:
     pixel: tuple[float, float]
 
 
-@dataclass(frozen=True)
-class WristTarget:
-    center: tuple[float, float]
-    has_rim: bool
-
-
 class OrangeTargetUnavailable(ValueError):
     """The wrist could not measure a stable orange center."""
+
+
+@dataclass(frozen=True)
+class OrangeComponent:
+    center: tuple[float, float]
+    area: int
+    clipped: bool
+    bounds: tuple[int, int, int, int]
+
+
+class WristCentroidWindow:
+    """Track consecutive observations of one orange component at a settled pose."""
+
+    def __init__(self):
+        self.samples = deque(maxlen=cfg.PICKUP_SAMPLE_FRAMES)
+        self.clear()
+
+    def clear(self):
+        self.component = None
+        self.candidates = 0
+        self.samples.clear()
+
+    def add(self, component, candidates):
+        previous = self.component
+        if candidates != 1 or previous is None or self.candidates != 1:
+            self.samples.clear()
+        elif previous.clipped != component.clipped or not overlapping_bounds(previous.bounds, component.bounds):
+            self.samples.clear()
+        self.component = component
+        self.candidates = candidates
+        if candidates == 1:
+            self.samples.append(component.center)
+
+    def estimate(self):
+        if not self.samples:
+            return None, None
+        center = tuple(median(axis) for axis in zip(*self.samples))
+        return center, max(math.dist(point, center) for point in self.samples)
+
+    def stable_center(self):
+        if self.candidates > 1:
+            raise ValueError(f'{self.candidates} orange candidates detected. Keep one handle in view.')
+        if not self.samples:
+            raise OrangeTargetUnavailable('Orange target not detected.')
+        if len(self.samples) < cfg.PICKUP_MIN_STABLE_FRAMES:
+            raise OrangeTargetUnavailable('Orange centroid detected but unstable. Waiting for more consecutive frames.')
+        center, deviation = self.estimate()
+        if deviation > cfg.PICKUP_CENTER_JITTER_PX:
+            raise OrangeTargetUnavailable(f'Orange centroid detected but unstable. Deviation {deviation:.1f} px.')
+        return center
+
+
+def overlapping_bounds(first, second):
+    x, y, width, height = first
+    u, v, other_width, other_height = second
+    return (max(x, u) < min(x + width, u + other_width)
+            and max(y, v) < min(y + height, v + other_height))
+
+
+def wrist_xy_mask(frame, *, color=None):
+    """Clean the same HSV mask for both teaching and runtime XY."""
+    mask = orange_mask(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV), color)
+    return cv2.morphologyEx(mask, cv2.MORPH_OPEN, circle_mask(cfg.PICKUP_XY_CORE_RADIUS_PX),
+                            borderType=cv2.BORDER_CONSTANT, borderValue=0)
+
+
+def largest_orange_component(mask, min_pixels):
+    """Return the largest patch and how many patches pass the minimum area."""
+    count, labels, stats, _centers = cv2.connectedComponentsWithStats(mask)
+    if count <= 1:
+        return None, 0
+    areas = stats[1:, cv2.CC_STAT_AREA]
+    index = int(areas.argmax()) + 1
+    x, y, w, h, area = map(int, stats[index])
+    patch = (labels[y:y + h, x:x + w] == index).astype(np.uint8)
+    moments = cv2.moments(patch, binaryImage=True)
+    center = (x + moments['m10'] / moments['m00'], y + moments['m01'] / moments['m00'])
+    height, width = mask.shape
+    clipped = x == 0 or y == 0 or x + w == width or y + h == height
+    return OrangeComponent(center, area, clipped, (x, y, w, h)), int(np.count_nonzero(areas >= min_pixels))
 
 
 def sample_wrist_color(frames, pixel):
@@ -150,17 +225,6 @@ def coarse_orange_patches(mask, min_pixels):
     areas = stats[1:, cv2.CC_STAT_AREA]
     qualified = centers[1:][areas >= min_pixels]
     return [tuple(center) for center in qualified], int(max(areas, default=0))
-
-
-def stable_wrist_target(rim_samples, coarse_samples=()):
-    """Prefer a stable rim and fall back only when the rim evidence is sparse."""
-    try:
-        return WristTarget(stable_orange_center(rim_samples), True)
-    except ValueError:
-        if (not coarse_samples or any(len(sample) > 1 for sample in rim_samples)
-                or sum(bool(sample) for sample in rim_samples) >= cfg.PICKUP_MIN_STABLE_FRAMES):
-            raise
-    return WristTarget(stable_orange_center(coarse_samples), False)
 
 
 def orange_rims(frame, radius_px, other_radius_px=None, *, allow_edge=False, color=None):

@@ -11,6 +11,7 @@ if not __package__:
 from gui.cartesian_control import CartesianControl
 from gui.joint_controls import JointControlApp
 from gui.wrist_servo import WristServo
+from gui.window_layout import enlarge_and_center
 from robot.joint_calibration import ANGLE_JOINTS
 
 
@@ -23,6 +24,7 @@ class App(JointControlApp):
         super().__init__(root, title='Robot arm control',
                          subtitle='Joint control in PWM or calibrated degrees', size='960x800', minsize=(800, 720),
                          preferred_port=preferred_port, confirm_connection=False)
+        root.after_idle(lambda: enlarge_and_center(root, base_size=(960, 800)))
         self.cartesian = CartesianControl(self.extra_panel, self)
         self.cartesian.pack(fill='x', pady=(0, 12))
         self.wrist = WristServo(self.extra_panel, self)
@@ -48,8 +50,22 @@ class App(JointControlApp):
         self.await_pose = False
         self.parking = False
         self.syncing = False
+        self.wrist.forget_s1_direction()
         self.wrist.stop('Alignment stopped because the arm disconnected.')
         self.cartesian.invalidate()
+
+    def on_event(self, event):
+        kind = event['type']
+        if kind == 'connected' or (kind == 'state' and event['pulse'] is None):
+            self.wrist.forget_s1_direction()
+            if kind == 'state':
+                self.wrist.stop('Wrist motion stopped because PWM was disabled.')
+        super().on_event(event)
+
+    def send_joint(self, command, i, pulse=None):
+        if not self.motion_locked and (i == 1 or pulse is None):
+            self.wrist.forget_s1_direction()
+        super().send_joint(command, i, pulse)
 
     def on_robot_event(self, event):
         kind = event['type']
@@ -87,6 +103,8 @@ class App(JointControlApp):
         self.clear_pending()
         self.await_pose = False
         if self.client.park():
+            self.wrist.forget_s1_direction()
+            self.wrist.stop('Wrist motion cancelled for parking.')
             self.set_parking(True)
             self.status.set('Requesting parking pose...')
 
@@ -132,12 +150,14 @@ class App(JointControlApp):
                     message = 'Parking blocked by PWM limits for motors: ' + joints
             self.status.set(message)
 
-    def move_cartesian(self, start, target):
+    def move_cartesian(self, start, target, *, wrist=False):
         if self.motion_locked or not self.sync_supported:
             return
         self.clear_pending()
         self.await_pose = False
         if self.client.move_group(start, target):
+            if not wrist and start[0] != target[0]:
+                self.wrist.forget_s1_direction()
             self.syncing = True
             self.update_motion_controls()
             self.status.set('Requesting synchronized Cartesian motion...')
@@ -172,11 +192,13 @@ class App(JointControlApp):
         self.await_pose=self.client.request_pose()
 
     def control(self, *, hold):
+        if not hold:
+            self.wrist.forget_s1_direction()
         self.wrist.stop('Alignment cancelled.')
         super().control(hold=hold)
 
     def close(self):
-        if self.wrist.remaining and self.syncing:
+        if (self.wrist.remaining or self.wrist.wrist_jog is not None) and self.syncing:
             self.client.hold()
         self.wrist.stop('Alignment cancelled.')
         self.wrist.close_preview()

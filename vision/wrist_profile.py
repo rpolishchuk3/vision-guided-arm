@@ -39,6 +39,7 @@ class HoverPose:
 class WristAlignment:
     hover: HoverPose
     mapping: tuple[tuple[float, float], tuple[float, float]]
+    pickup_centroid: tuple[float, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -112,7 +113,12 @@ def load_wrist_profile(path=PROFILE_PATH):
             determinant = a * d - b * c
             if not math.isfinite(determinant) or determinant == 0:
                 raise ValueError("Invalid wrist alignment mapping.")
-            alignment = WristAlignment(HoverPose(tcp, pitch, roll), (first, second))
+            centroid = saved.get("pickup_centroid")
+            if centroid is not None:
+                u, v = centroid = finite_numbers(centroid, 2)
+                if not 0 <= u < width or not 0 <= v < height:
+                    raise ValueError("Taught pickup centroid is outside the frame.")
+            alignment = WristAlignment(HoverPose(tcp, pitch, roll), (first, second), centroid)
         return WristProfile(camera, pickup, radius, frame_size, step, alignment, offset, grasp_radius, coarse_min_pixels)
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
         raise ValueError(f"Invalid wrist profile {path.name}: {exc}") from exc

@@ -47,11 +47,16 @@ PICKUP_COARSE_MIN_PIXELS = 200
 # Remove orange regions too thin to contain a disk of this fraction of the handle radius.
 PICKUP_WRIST_CORE_RADIUS_FRACTION = 0.12
 PICKUP_WRIST_CORE_RADIUS_PX = 2  # When a color sample is saved without a handle radius.
+PICKUP_XY_CORE_RADIUS_PX = 3  # Remove narrow strips at the native wrist resolution.
+WRIST_XY_ALIGNMENT_PX = 3.0
+WRIST_XY_MAX_MOVES = 8
+WRIST_BACKLASH_PROBE_MM = 1.0
 WRIST_COARSE_STEP_MM = 0.5
 # Require repeated observations of one center at a settled arm pose.
 PICKUP_SAMPLE_FRAMES = 7
 PICKUP_MIN_STABLE_FRAMES = 3
 PICKUP_CENTER_JITTER_PX = 3.0
+WRIST_SETTLE_DISCARD_FRAMES = 4
 # Keep the wrist XY mapping local to where it was taught.
 WRIST_TEACH_RANGE_MM = 15.0
 # Size and refresh interval for the teaching preview inside Robot Arm Control.
