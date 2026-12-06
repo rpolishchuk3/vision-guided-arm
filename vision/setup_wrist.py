@@ -8,7 +8,7 @@ from pathlib import Path
 import cv2
 
 from config import vision_config as cfg
-from config.motion_config import HANDLE_TOP_MM
+from config.motion_config import GRASP_Z_MM, HANDLE_TOP_MM
 from vision.rim_depth import RimDepthCheck
 from vision.viewer import FrameSource, display_scale, draw_pickup_alignment, draw_text, show
 from vision.wrist import WristCalibration
@@ -26,6 +26,7 @@ def main():
                         help=f"lens height minus grip point height (saved value or "
                              f"{cfg.WRIST_CAMERA_ABOVE_TCP_MM:g} mm by default)")
     parser.add_argument("--target-z-mm", type=float, help="desired jaw grip height above the table")
+    parser.add_argument("--taught-grasp", action="store_true", help="compare against the saved rim size at grasp")
     parser.add_argument("--piece-top-mm", type=float, default=HANDLE_TOP_MM, help="cylinder top height above the table")
     args = parser.parse_args()
     if args.handle_radius_px is not None and not (
@@ -48,14 +49,21 @@ def main():
     if not math.isfinite(offset):
         parser.error("--camera-above-tcp-mm must be finite")
     depth_check = None
-    if args.calibration is not None or args.target_z_mm is not None:
-        if args.calibration is None or args.target_z_mm is None or not all(
-            math.isfinite(value) and value >= 0 for value in (args.target_z_mm, args.piece_top_mm)
-        ):
-            parser.error("Z checks require --calibration and a nonnegative --target-z-mm and piece top height")
+    if args.calibration is not None or args.target_z_mm is not None or args.taught_grasp:
+        target_z = GRASP_Z_MM if args.target_z_mm is None else args.target_z_mm
+        if args.calibration is None or not all(math.isfinite(value) and value >= 0
+                                               for value in (target_z, args.piece_top_mm)):
+            parser.error("Z checks require --calibration and nonnegative target Z and piece top heights")
+        if args.taught_grasp and args.target_z_mm is not None:
+            parser.error("Use either --taught-grasp or --target-z-mm.")
+        taught_radius = None
+        if args.taught_grasp:
+            if saved is None or saved.grasp_radius_px is None:
+                parser.error("Teach the verified grip position with G before using --taught-grasp.")
+            taught_radius = saved.grasp_radius_px
         try:
             calibration = WristCalibration.load(args.calibration)
-            depth_check = RimDepthCheck(calibration, offset, args.piece_top_mm, args.target_z_mm)
+            depth_check = RimDepthCheck(calibration, offset, args.piece_top_mm, target_z, taught_radius)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             parser.error(f"Could not set up wrist Z check: {exc}")
 
@@ -73,7 +81,7 @@ def main():
         requested_size = depth_check.calibration.frame_size
     source = FrameSource(camera, frame_size=requested_size)
     scale = 1.0
-    depth_status = "z: check height while stopped" if depth_check is not None else ""
+    depth_status = "z: check height | g: save verified grasp rim" if depth_check is not None else ""
 
     def select_pickup(event, x, y, flags, param):
         nonlocal pickup_pixel, radius_px
@@ -120,6 +128,22 @@ def main():
                     depth_status = f"Estimated Z {measured_z:.1f} mm | correction {delta_mm:+.1f} mm"
                 except ValueError as exc:
                     depth_status = str(exc)
+                print(depth_status, flush=True)
+            if key == ord("g") and depth_check is not None:
+                if (profile is None or profile.settings != (camera, pickup_pixel, radius_px)
+                        or profile.frame_size != frame_size):
+                    depth_status = "Save wrist settings with S before teaching the grasp rim."
+                else:
+                    try:
+                        grasp_radius = depth_check.measure_radius(frame, radius_px)
+                        current = replace(profile, grasp_radius_px=grasp_radius)
+                        save_wrist_profile(current)
+                    except (OSError, ValueError) as exc:
+                        depth_status = str(exc)
+                    else:
+                        profile = current
+                        depth_check = replace(depth_check, taught_radius_px=grasp_radius)
+                        depth_status = f"Saved grasp rim {grasp_radius:.1f} px. Press Z to compare."
                 print(depth_status, flush=True)
             if key == ord("s"):
                 if pickup_pixel is None:

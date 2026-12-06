@@ -7,11 +7,29 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from gui.wrist_servo import WristServo
+from gui.wrist_servo import OverheadRun, WristServo
+from vision.overhead_pickup import ApproachObservation
 from vision.wrist_profile import HoverPose, WristAlignment, WristProfile, load_wrist_profile, save_wrist_profile
 
 
 class WristServoTests(unittest.TestCase):
+    def test_overhead_closes_its_capture_before_starting_wrist_alignment(self):
+        servo = object.__new__(WristServo)
+        hover = HoverPose((150.0, 0.0, 55.0), -90.0, 0.0)
+        servo.approach = OverheadRun(Mock(), "O", (1, 1), hover)
+        servo.reference = hover
+        servo.expected = None
+        servo.pose = Mock(return_value=((1500,) * 5, Mock(), hover))
+        servo.capture = Mock()
+        opened = servo.capture
+        servo.step = Mock(side_effect=lambda: self.assertIsNone(servo.capture))
+        observation = ApproachObservation((150.0, 0.0), (150.0, 2.0), 55.0)
+        with patch("vision.overhead_pickup.observe_approach", return_value=observation):
+            servo.approach_step()
+
+        opened.close.assert_called_once()
+        self.assertIsNone(servo.approach)
+        servo.step.assert_called_once()
     def test_third_teach_saves_profile_for_next_launch(self):
         servo = object.__new__(WristServo)
         reference = HoverPose((180.0, 10.0, 50.0), -90.0, 0.0)

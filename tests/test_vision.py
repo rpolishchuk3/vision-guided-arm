@@ -16,6 +16,7 @@ from config import vision_config as cfg
 from vision import board as board_geometry
 from vision.camera import locate_effector, point_below
 from vision.markers import board_tags_only, create_detector, detect_tags
+from vision.overhead_pickup import ApproachObservation, approach_correction, observe_approach
 from vision.pickup import colored_pieces, orange_centers
 from vision.rim_depth import RimDepthCheck
 from vision.tracker import BoardTracker
@@ -223,6 +224,38 @@ class VisionTests(unittest.TestCase):
         self.assertAlmostEqual(delta, -10.0, delta=5.0)
         with self.assertRaisesRegex(ValueError, "resolution"):
             check.correction(frame[:, :220])
+
+    def test_grasp_rim_refinement_uses_the_taught_radius(self):
+        matrix = np.array([[400., 0., 120.], [0., 400., 90.], [0., 0., 1.]])
+        lens = WristCalibration(matrix, np.zeros(5), (240, 180))
+        depth = RimDepthCheck(lens, 95.0, 20.0, 13.0, taught_radius_px=30.0)
+        frame = np.zeros((180, 240, 3), np.uint8)
+        with patch.object(RimDepthCheck, "measure_radius", return_value=26.0):
+            measured, delta = depth.correction(frame)
+        self.assertAlmostEqual(measured, 25.0)
+        self.assertAlmostEqual(delta, 2600 * (1 / 30 - 1 / 26))
+
+    def test_overhead_selects_requested_piece_and_rejects_a_missing_board(self):
+        frame = self.scene.render(gripper=(45.0, 95.0, 60.0 + cfg.TAG_TO_EFFECTOR_MM))
+        for x, y, color in ((85.0, 85.0, (0, 0, 255)), (155.0, 115.0, (255, 0, 0))):
+            u, v = map(round, self.scene.project([[x, y, -20.0]])[0])
+            cv2.circle(frame, (u, v), 22, color, -1)
+            cv2.circle(frame, (u, v), 9, (0, 140, 255), -1)
+        tracker = BoardTracker(self.layout)
+        seen = observe_approach(frame, tracker, "X", (1, 1))
+        self.assertLess(distance(seen.piece_xy, board_geometry.board_to_arm(85, 85)), 3)
+        self.assertLess(distance(seen.grip_xy, board_geometry.board_to_arm(45, 95)), 4)
+        self.assertAlmostEqual(math.hypot(*approach_correction(seen, 60.0)), cfg.APPROACH_STEP_MM)
+        with self.assertRaisesRegex(ValueError, "fresh board pose"):
+            observe_approach(np.full_like(frame, 255), tracker, "X", (1, 1))
+
+    def test_overhead_hands_off_only_with_enough_clearance_and_a_stationary_target(self):
+        close = ApproachObservation((150, 5), (150, 2), 55)
+        self.assertIsNone(approach_correction(close, 55))
+        with self.assertRaisesRegex(ValueError, "safe hover"):
+            approach_correction(ApproachObservation((150, 5), (150, 2), 20), 80)
+        with self.assertRaisesRegex(ValueError, "target moved"):
+            approach_correction(close, 55, (180, 5))
 
     def test_wrist_height_fuses_with_overhead_xy_and_clears_on_occlusion(self):
         wrist_scene = Scene((110.0, 120.0, -100.0))

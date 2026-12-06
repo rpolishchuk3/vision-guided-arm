@@ -21,11 +21,13 @@ class BoardTracker:
         self.frame_size = None
         self.gripper_tag = None         # gripper tag corners in the latest frame, or None
         self.last_update_time = None
+        self.current_board = False
         self.status = "Board not found yet"
 
     def update(self, frame):
         """Process one frame. Returns all tags found in it."""
 
+        self.current_board = False
         tags = detect_tags(self.detector, frame)
         self.frame_size = (frame.shape[1], frame.shape[0])
 
@@ -49,6 +51,7 @@ class BoardTracker:
         self.homography = homography
         self.board_tags = board_tags
         self.last_update_time = time.time()
+        self.current_board = True
 
         used_ids.sort()
         id_text = ""

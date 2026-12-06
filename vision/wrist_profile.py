@@ -34,6 +34,7 @@ class WristProfile:
     step_mm: float = 0.5
     alignment: WristAlignment | None = None
     camera_above_tcp_mm: float = WRIST_CAMERA_ABOVE_TCP_MM
+    grasp_radius_px: float | None = None
 
     @property
     def settings(self):
@@ -73,6 +74,11 @@ def load_wrist_profile(path=PROFILE_PATH):
         if not 0 < step <= 2:
             raise ValueError("Invalid jog step.")
         offset, = finite_numbers((data.get("camera_above_tcp_mm", WRIST_CAMERA_ABOVE_TCP_MM),), 1)
+        grasp_radius = data.get("grasp_radius_px")
+        if grasp_radius is not None:
+            finite_numbers((grasp_radius,), 1)
+            if not PICKUP_MIN_RADIUS_PX <= grasp_radius <= min(frame_size) / 2:
+                raise ValueError("Invalid taught grasp radius.")
 
         alignment = None
         if data["alignment"] is not None:
@@ -87,7 +93,7 @@ def load_wrist_profile(path=PROFILE_PATH):
             if not math.isfinite(determinant) or determinant == 0:
                 raise ValueError("Invalid wrist alignment mapping.")
             alignment = WristAlignment(HoverPose(tcp, pitch, roll), (first, second))
-        return WristProfile(camera, pickup, radius, frame_size, step, alignment, offset)
+        return WristProfile(camera, pickup, radius, frame_size, step, alignment, offset, grasp_radius)
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
         raise ValueError(f"Invalid wrist profile {path.name}: {exc}") from exc
 

@@ -1,12 +1,27 @@
 """Closed-loop XY alignment at a taught wrist hover pose."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import math
 import tkinter as tk
 from tkinter import ttk
+from typing import TYPE_CHECKING
 
+from config import vision_config as cfg
+from config.motion_config import PREFERRED_PITCH_DEG
 from config.vision_config import PICKUP_MIN_RADIUS_PX, WRIST_CAMERA_ABOVE_TCP_MM, WRIST_CAMERA_INDEX
 from vision.wrist_profile import HoverPose, WristAlignment, WristProfile, load_wrist_profile, save_wrist_profile
+
+if TYPE_CHECKING:
+    from vision.tracker import BoardTracker
+
+
+@dataclass
+class OverheadRun:
+    tracker: 'BoardTracker'
+    kind: str
+    cell: tuple | None
+    origin: HoverPose
+    target: tuple | None = None
 
 
 class WristServo(ttk.LabelFrame):
@@ -21,6 +36,7 @@ class WristServo(ttk.LabelFrame):
         self.pending = None
         self.expected = None
         self.remaining = 0
+        self.approach = None
         self.message = tk.StringVar(value='Enter the pickup pixel, then teach three hover positions.')
         row = ttk.Frame(self)
         row.pack(fill='x')
@@ -53,6 +69,20 @@ class WristServo(ttk.LabelFrame):
             ('Align XY', self.start),
         ):
             ttk.Button(buttons, text=label, command=action).pack(side='left', padx=3)
+        overhead = ttk.Frame(self)
+        overhead.pack(fill='x', pady=(4, 0))
+        ttk.Label(overhead, text='Overhead camera').pack(side='left')
+        self.overhead_entry = ttk.Entry(overhead, width=5)
+        self.overhead_entry.insert(0, str(cfg.CAMERA_INDEX))
+        self.overhead_entry.pack(side='left', padx=(4, 8))
+        ttk.Label(overhead, text='Piece').pack(side='left')
+        self.piece_entry = ttk.Combobox(overhead, values=('X', 'O'), state='readonly', width=3)
+        self.piece_entry.set('X')
+        self.piece_entry.pack(side='left', padx=(4, 8))
+        ttk.Label(overhead, text='Cell r,c (optional)').pack(side='left')
+        self.cell_entry = ttk.Entry(overhead, width=6)
+        self.cell_entry.pack(side='left', padx=(4, 8))
+        ttk.Button(overhead, text='Approach and align', command=self.start_approach).pack(side='left')
         ttk.Label(self, textvariable=self.message, wraplength=740).pack(anchor='w')
         self.load()
 
@@ -108,7 +138,15 @@ class WristServo(ttk.LabelFrame):
                 raise ValueError('Camera settings changed. Restore them or reset and teach again.')
             mapping = tuple(tuple(float(value) for value in row) for row in self.mapping)
             alignment = WristAlignment(self.reference, mapping)
-            save_wrist_profile(WristProfile(*settings, self.frame_size, step, alignment, offset))
+            profile = WristProfile(*settings, self.frame_size, step, alignment, offset)
+            try:
+                previous = load_wrist_profile()
+            except ValueError:
+                previous = None
+            if (previous is not None and previous.settings == profile.settings
+                    and previous.frame_size == profile.frame_size):
+                profile = replace(profile, grasp_radius_px=previous.grasp_radius_px)
+            save_wrist_profile(profile)
             self.message.set(self.ready_message('Calibration ready and saved'))
         except (OSError, ValueError) as exc:
             self.message.set(f'Could not save wrist settings: {exc}')
@@ -174,6 +212,7 @@ class WristServo(ttk.LabelFrame):
             self.message.set(message)
         self.remaining = 0
         self.expected = None
+        self.approach = None
         self.release()
 
     def reset(self):
@@ -219,8 +258,8 @@ class WristServo(ttk.LabelFrame):
         except ValueError as exc:
             self.message.set(str(exc))
 
-    def move_xy(self, start, model, x, y, reference):
-        if math.dist((x, y), reference.tcp[:2]) > 15:
+    def move_xy(self, start, model, x, y, reference, *, range_mm=cfg.WRIST_TEACH_RANGE_MM):
+        if math.dist((x, y), reference.tcp[:2]) > range_mm:
             raise ValueError('Move would leave the taught area.')
         candidates = model.inverse_kinematics(
             x, y, reference.tcp[2], reference.pitch_deg, reference.roll_deg,
@@ -290,6 +329,80 @@ class WristServo(ttk.LabelFrame):
         self.remaining = 9
         self.step()
 
+    def start_approach(self):
+        if self.remaining:
+            return
+        if self.mapping is None or not self.app.sync_supported:
+            self.message.set('Teach wrist alignment and connect a bridge with synchronized motion first.')
+            return
+        self.remaining = cfg.APPROACH_MAX_MOVES + 1
+        try:
+            from vision.board import load_layout
+            from vision.tracker import BoardTracker
+            from vision.viewer import FrameSource
+
+            settings = self.settings()
+            if settings != self.taught_settings:
+                raise ValueError('Restore the taught wrist camera settings before approaching.')
+            camera = int(self.overhead_entry.get())
+            if camera < 0 or camera == settings[0]:
+                raise ValueError('Choose a different index for the overhead camera.')
+            text = self.cell_entry.get().strip()
+            cell = None
+            if text:
+                row, col = map(int, text.split(','))
+                if not all(0 <= value < cfg.GRID_CELLS for value in (row, col)):
+                    raise ValueError('Enter a zero-based board cell as row,column.')
+                cell = row, col
+            pose = self.pose()[2]
+            self.check_hover(pose)
+            if abs(pose.pitch_deg - PREFERRED_PITCH_DEG) > cfg.APPROACH_DOWN_TOLERANCE_DEG:
+                raise ValueError('The overhead gripper tag model requires jaws pointing straight down.')
+            origin = HoverPose(pose.tcp, pose.pitch_deg, pose.roll_deg)
+            self.approach = OverheadRun(BoardTracker(load_layout()), self.piece_entry.get(), cell, origin)
+            self.capture = FrameSource(camera)
+        except (ImportError, OSError, ValueError, SystemExit) as exc:
+            self.stop(str(exc))
+            return
+        self.approach_step()
+
+    def approach_step(self):
+        import cv2
+        from vision.overhead_pickup import approach_correction, observe_approach
+
+        self.pending = None
+        approach = self.approach
+        try:
+            start, model, pose = self.pose()
+            self.check_hover(pose)
+            if self.expected is not None and start != self.expected:
+                raise ValueError('Arm command changed during the overhead approach.')
+            for _ in range(4):
+                frame = self.capture.read()
+            observation = observe_approach(frame, approach.tracker, approach.kind, approach.cell)
+            delta = approach_correction(observation, pose.tcp[2], approach.target)
+            if approach.target is None:
+                approach.target = observation.piece_xy
+            if delta is None:
+                if math.dist(pose.tcp[:2], self.reference.tcp[:2]) > cfg.WRIST_TEACH_RANGE_MM:
+                    raise ValueError('Overhead approach complete. Teach wrist alignment near this piece to continue.')
+                self.release()
+                self.approach = None
+                self.remaining = 9
+                self.expected = None
+                self.step()
+                return
+            if self.remaining == 1:
+                raise ValueError('Overhead approach reached its move limit.')
+            x, y = pose.tcp[:2]
+            self.expected = self.move_xy(start, model, x + delta[0], y + delta[1], approach.origin,
+                                         range_mm=cfg.APPROACH_RANGE_MM)
+            self.remaining -= 1
+            error = math.dist(observation.piece_xy, observation.grip_xy)
+            self.message.set(f'Overhead approach, {error:.1f} mm from the {approach.kind}.')
+        except (ValueError, SystemExit, cv2.error) as exc:
+            self.stop(str(exc))
+
     def step(self):
         self.pending = None
         try:
@@ -299,8 +412,8 @@ class WristServo(ttk.LabelFrame):
             start, model, pose = self.pose()
             self.check_hover(pose)
             reference = self.reference
-            if math.dist(pose.tcp[:2], reference.tcp[:2]) > 15:
-                raise ValueError('Arm is outside the 15 mm radius of the taught starting point.')
+            if math.dist(pose.tcp[:2], reference.tcp[:2]) > cfg.WRIST_TEACH_RANGE_MM:
+                raise ValueError(f'Arm is outside the {cfg.WRIST_TEACH_RANGE_MM:g} mm taught radius.')
             if self.expected is not None and start != self.expected:
                 raise ValueError('Arm command changed during alignment.')
             center = self.observe(*settings)
@@ -325,6 +438,7 @@ class WristServo(ttk.LabelFrame):
         if not self.remaining or stage == 'moving':
             return
         if stage == 'done':
-            self.pending = self.after(350, self.step)
+            callback = self.approach_step if self.approach is not None else self.step
+            self.pending = self.after(350, callback)
         else:
             self.stop('Alignment stopped by the controller.')

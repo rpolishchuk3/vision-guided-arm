@@ -28,6 +28,8 @@ PICKUP_RIM_EDGE_THRESHOLD = 75
 PICKUP_RIM_VOTE_THRESHOLD = 20
 PICKUP_RIM_MIN_EDGE_FRACTION = 2 / 3
 PICKUP_RIM_EDGE_TOLERANCE_PX = 2.5
+# Keep the wrist XY mapping local to where it was taught.
+WRIST_TEACH_RANGE_MM = 15.0
 
 # Optional extra tag placed flat near the work area for close-range wrist tracking.
 WRIST_TAG_ID = 5
@@ -70,3 +72,13 @@ BOARD_Y_IN_ARM = (-1.0, 0.0)    # board y (tag 0 -> tag 2) points toward the bas
 MIN_BOARD_TAGS = 2              # fewer visible tags: keep the last good board position
 MAX_REPROJECTION_PX = 4.0       # reject a board fit whose tag corners land further off than this
 BOARD_MOVED_PX = 10.0           # report a board move when its centre shifts more than this
+
+# Overhead approach at a verified hover. Measure again after every correction.
+APPROACH_HANDOFF_MM = 5.0
+APPROACH_STEP_MM = 4.0
+APPROACH_GAIN = 0.6
+APPROACH_MAX_MOVES = 15
+APPROACH_RANGE_MM = 60.0
+APPROACH_TARGET_DRIFT_MM = 5.0
+APPROACH_HEIGHT_TOLERANCE_MM = 15.0
+APPROACH_DOWN_TOLERANCE_DEG = 1.0

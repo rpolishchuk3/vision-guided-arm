@@ -20,7 +20,7 @@ class App(JointControlApp):
         self.parking = False
         self.syncing = False
         super().__init__(root, title='Robot arm control',
-                         subtitle='Joint control in PWM or calibrated degrees', size='960x770', minsize=(800, 690))
+                         subtitle='Joint control in PWM or calibrated degrees', size='960x800', minsize=(800, 720))
         self.cartesian = CartesianControl(self.extra_panel, self)
         self.cartesian.pack(fill='x', pady=(0, 12))
         self.wrist = WristServo(self.extra_panel, self)

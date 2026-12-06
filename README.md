@@ -289,6 +289,15 @@ A green marker indicates one target. Yellow markers show the candidates when sev
 
 After the third successful **Teach**, Robot Arm Control saves the hover pose, alignment mapping, camera settings, and step size to the local, Git-ignored file `config/wrist_profile.json`. It loads this file at startup and shows the saved hover pose. Use **Save** if you change the step size and want to keep it. Re-teach after changing the camera mount, camera resolution, pickup point, target radius, or arm calibration. **Reset** starts a new teaching session. The saved profile is replaced after all three new readings succeed.
 
+### Two-camera approach and handoff
+
+Once the arm's commanded hover pose has been checked on the physical rig, start at the taught hover height with the jaws pointing straight down. Close the camera preview windows so Robot Arm Control can open both cameras.
+
+1. Under **Wrist alignment**, enter the FireWire camera index and select **X** or **O**. If several pieces of the selected type are visible, enter the target's zero-based **Cell r,c**, such as `1,1` for the center.
+2. Click **Approach and align**. Each overhead correction uses a fresh image of the board tags, gripper tag 4, and selected piece. The command holds the taught hover height and orientation. The approach stops if tracking is lost, the piece moves, or the observed gripper height disagrees with the commanded hover.
+3. Within 5 mm of the piece, the GUI releases the FireWire camera and starts wrist **Align XY**. The final alignment uses the taught jaw-center pixel and the orange rim. Keep the pickup area within 15 mm of the wrist Teach position. **Hold / cancel motion** stops either stage.
+4. Once aligned, use the wrist Z check if desired, then use Cartesian Control for descent and S6 to grasp. The approach and handoff complete at hover.
+
 Use this mode for X and O pieces with orange pickup cylinders. The overhead camera uses the board tags for workspace coordinates and marks orange candidates. Click a marked center to print its approximate arm X/Y. The wrist camera reports the difference between the nearest orange center and the pickup crosshair in camera pixels. Grasp Z is a configured height above the board.
 
 ```powershell
@@ -312,6 +321,8 @@ python3 -m vision.setup_wrist --calibration wrist_camera.npz --target-z-mm 13
 ```
 
 Use `--camera-above-tcp-mm` to override the saved offset and `--piece-top-mm` if the orange top is at a different height from the configured 20 mm above the table. While the arm is stopped and the full rim is visible and in focus, press **Z** in the preview. A negative correction means lower the jaws. The preview estimates the correction from the 13 mm physical rim diameter. Verify it against a measured height before relying on it, then use Cartesian Control for any corrective move.
+
+To use a verified grasp as the Z reference, keep the calibrated preview open with `--calibration wrist_camera.npz`. At the physically verified grasp height, with the arm stopped and the orange top visible, press **G** to save its rim radius. On later runs, use `python3 -m vision.setup_wrist --calibration wrist_camera.npz --taught-grasp` and press **Z** to compare the live rim with the taught rim. Keep the same lens calibration, focus, resolution, and wrist orientation. The preview reports the correction in millimeters and leaves the movement to Cartesian Control.
 
 ### Optional marker-based wrist Z
 
