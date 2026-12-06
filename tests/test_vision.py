@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -192,6 +193,23 @@ class VisionTests(unittest.TestCase):
         self.assertEqual(len(centers), 1)
         self.assertLess(distance(centers[0], (95.0, 90.0)), 3.0)
         self.assertGreater(distance(orange_centers(frame)[0], (95.0, 90.0)), 10.0)
+
+    def test_wrist_rejects_false_circles_and_keeps_separate_rims(self):
+        frame = np.zeros((180, 400, 3), np.uint8)
+        cv2.rectangle(frame, (62, 52), (338, 128), (0, 87, 165), -1)
+        cv2.circle(frame, (90, 90), 24, (0, 170, 255), -1, cv2.LINE_AA)
+        candidates = [[91, 90, 24], [90, 90, 24], [200, 90, 24], [310, 90, 24]]
+
+        with patch("vision.pickup.cv2.HoughCircles", return_value=np.array([candidates], dtype=np.float32)):
+            first = orange_centers(frame, radius_px=24)
+            self.assertEqual(len(first), 1)
+            self.assertLess(distance(first[0], (90.0, 90.0)), 2.0)
+
+            cv2.circle(frame, (310, 90), 24, (0, 170, 255), -1, cv2.LINE_AA)
+            both = sorted(orange_centers(frame, radius_px=24))
+            self.assertEqual(len(both), 2)
+            self.assertLess(distance(both[0], (90.0, 90.0)), 2.0)
+            self.assertEqual(both[1], (310.0, 90.0))
 
     def test_wrist_rim_depth_reports_downward_correction_from_orange_top(self):
         frame = np.zeros((180, 240, 3), np.uint8)

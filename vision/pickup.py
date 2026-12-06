@@ -50,7 +50,7 @@ def orange_rims(frame, radius_px, other_radius_px=None):
     # Keep gradients inside the orange region. The O's bar is also orange,
     # so we need to see the cylinder rim rather than take the whole blob centroid.
     support = cv2.dilate(orange, np.ones((3, 3), np.uint8))
-    gray = cv2.bitwise_and(gray, gray, mask=support)
+    rim_image = cv2.bitwise_and(gray, gray, mask=support)
     if other_radius_px is None:
         other_radius_px = radius_px
     tolerance = cfg.PICKUP_RADIUS_TOLERANCE
@@ -60,23 +60,43 @@ def orange_rims(frame, radius_px, other_radius_px=None):
     if smallest >= largest:
         return []
     circles = cv2.HoughCircles(
-        gray, cv2.HOUGH_GRADIENT, 1, min(radius_px, other_radius_px),
+        rim_image, cv2.HOUGH_GRADIENT, 1, min(radius_px, other_radius_px),
         param1=cfg.PICKUP_RIM_EDGE_THRESHOLD, param2=cfg.PICKUP_RIM_VOTE_THRESHOLD,
         minRadius=smallest, maxRadius=largest)
     if circles is None:
         return []
 
-    rims = []
+    # Validate against real image edges. The orange mask can produce curved edges of its own.
+    edges = cv2.Canny(gray, cfg.PICKUP_RIM_EDGE_THRESHOLD / 2, cfg.PICKUP_RIM_EDGE_THRESHOLD)
+    edge_distance = cv2.distanceTransform(cv2.bitwise_not(edges), cv2.DIST_L2, 3)
+    angles = np.linspace(0, 2 * math.pi, 48, endpoint=False)
+    direction_x, direction_y = np.cos(angles), np.sin(angles)
+    candidates = []
     for u, v, radius in circles[0]:
-        if u - radius < 0 or v - radius < 0 or u + radius >= width or v + radius >= height:
+        if u - radius < 0 or v - radius < 0 or round(u + radius) >= width or round(v + radius) >= height:
             continue
         inner = max(1, round(radius * 0.75))
         x, y = round(u), round(v)
         local = orange[y - inner:y + inner + 1, x - inner:x + inner + 1]
         disk = circle_mask(inner)
         fraction = cv2.countNonZero(cv2.bitwise_and(local, disk)) / cv2.countNonZero(disk)
-        if fraction >= cfg.PICKUP_ORANGE_COVERAGE:
-            rims.append((float(u), float(v), float(radius)))
+        if fraction < cfg.PICKUP_ORANGE_COVERAGE:
+            continue
+        edge_x = np.rint(u + radius * direction_x).astype(int)
+        edge_y = np.rint(v + radius * direction_y).astype(int)
+        distances = edge_distance[edge_y, edge_x]
+        supported = distances <= cfg.PICKUP_RIM_EDGE_TOLERANCE_PX
+        coverage = float(np.mean(supported))
+        if coverage >= cfg.PICKUP_RIM_MIN_EDGE_FRACTION:
+            # Prefer a more complete rim, then the fit closest to the edge.
+            score = (-coverage, float(np.mean(distances[supported])))
+            candidates.append((score, (float(u), float(v), float(radius))))
+
+    rims = []
+    for score, rim in sorted(candidates, key=lambda candidate: candidate[0]):
+        if any(math.dist(rim[:2], other[:2]) < min(rim[2], other[2]) for other in rims):
+            continue
+        rims.append(rim)
     return rims
 
 

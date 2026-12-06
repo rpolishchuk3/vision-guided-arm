@@ -279,6 +279,8 @@ python -m vision.setup_wrist --camera 1
 
 The preview shows the detected orange center and its pixel offset from the crosshair. Adjust the mount and focus with the wrist at pickup hover. With the jaws physically centered over a cylinder, left-click the center of its orange top, right-click the top rim, and press **S** to save. Use the rim measurement for the blue O, whose orange support bar can shift the center of the color blob.
 
+A green marker indicates one target. Yellow markers show the candidates when several are visible. Align XY waits for a single target. If you only have one piece in view, check focus and set the saved radius from the center of the cylinder's top to its rim.
+
 **Servo the arm to the orange center.** Close the setup preview to free the camera, then launch `python -m gui.robot_control`. **Wrist alignment** loads the saved camera index, **Pickup U**, **Pickup V**, and **Handle radius (px)**. If the radius is left empty, the GUI uses the center of the orange color blob.
 
 1. With one stationary orange target visible at pickup hover, click **Teach**. Wait for the arm to settle fully before each teach.
