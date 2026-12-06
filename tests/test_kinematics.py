@@ -25,6 +25,7 @@ class KinematicsTests(unittest.TestCase):
     def setUpClass(cls):
         config = runpy.run_path(str(REPO_ROOT / 'esp32' / 'servo_config.py'))
         cls.firmware_limits = {i: (s['min_us'], s['max_us']) for i, s in config['SERVOS'].items()}
+        cls.park = tuple(config['PARK_POSITION'][i] for i in JOINTS)
         # The roll reference pulse (2031 us) is above the wrist roll firmware limit (1500 us). These
         # geometry tests use the reference pose, so they widen S5 to its calibrated range.
         cls.limits = dict(cls.firmware_limits)
@@ -59,6 +60,14 @@ class KinematicsTests(unittest.TestCase):
         solutions = self.arm.inverse_kinematics(*pose.tcp, pose.pitch_deg, pose.roll_deg, current=current)
         self.assertEqual(solutions[0].pwm, pwm)
         self.arm.validate_path(REFERENCE, solutions[0].pwm)
+
+    def test_park_height_with_measured_tool_length(self):
+        self.assertAlmostEqual(self.arm.forward_pwm(self.park).tcp[2], 20.70, delta=0.02)
+
+    def test_tcp_height_at_measured_link_angles(self):
+        # Relative joint angles from the bench readings of 88, 32 and -19 degrees to horizontal.
+        pose = forward_kinematics((0, 88, 32 - 88, -19 - 32, 0))
+        self.assertAlmostEqual(pose.tcp[2], 218.88, delta=0.02)
 
     def test_base_rotation_is_counterclockwise(self):
         self.assertPointAlmostEqual(forward_kinematics((90, 0, 0, 0, 0)).tcp, (0, REACH, BASE_HEIGHT_MM))

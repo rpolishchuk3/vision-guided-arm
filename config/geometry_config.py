@@ -1,13 +1,12 @@
 """Arm geometry, in millimeters, and the horizontal joint reference."""
 
 # Measured axis centre to axis centre
-BASE_HEIGHT_MM = 115        # table to the shoulder axis
+BASE_HEIGHT_MM = 116        # table to the shoulder axis
 SHOULDER_OFFSET_MM = 0      # the shoulder axis is directly above the base axis
-UPPER_ARM_MM = 110          # shoulder axis to elbow axis
+UPPER_ARM_MM = 104          # shoulder axis to elbow axis
 FOREARM_MM = 100            # elbow axis to wrist pitch axis
-# Wrist pitch axis to the grip point, measured with the gripper pointing down on a real grasp:
-# wrist axis 125 mm above the table, middle of the jaw pad contact on the cylinder 12 mm above it
-TOOL_MM = 113
+# Centre of the S4 wrist-pitch axis to the middle of the gripper pads (TCP).
+TOOL_MM = 166
 
 JOINTS = (1, 2, 3, 4, 5)
 # Pulses of the reference pose, where every kinematic angle is zero: base aimed at +x (the board

@@ -12,8 +12,7 @@ step per key press, while you support it.
   3. Jog with the keys below in the camera window. It shows the cell dots, the camera's effector
      cross and the jog state. Every step is solved by IK and refused when it leaves the servo
      limits or the table clearance, tilts the gripper more than TEACH_MAX_TILT_DEG, or turns a
-     joint by a lot at once. The table check uses the model, which placed the real arm about
-     50 mm too low, so watch the real height yourself.
+     joint by a lot at once. The table check uses the model, so watch the real height yourself.
   4. When the grip point (the middle of the jaw pads) is directly above a cell's centre dot,
      measure its height above the table with a ruler and press p. The tag is averaged over
      several frames, then you type the cell and the height in the terminal, for example 1 0 14.
@@ -439,8 +438,8 @@ class TeachSession:
             self.message = "Every suggested cell is taught."
             return
         plan = plan_approach(self.arm.kinematics, self.arm.joint_pwm(), cell)
-        if self.run_plan("Above cell {},{} (model height {:.0f} mm, about 50 mm lower in reality until "
-                         "calibrated):".format(cell[0], cell[1], cal.TEACH_APPROACH_Z_MM), plan):
+        if self.run_plan("Above cell {},{} (model height {:.0f} mm):".format(
+                cell[0], cell[1], cal.TEACH_APPROACH_Z_MM), plan):
             self.sync_target()
             self.message = "Above cell {},{}. Jog down onto its centre dot.".format(cell[0], cell[1])
 

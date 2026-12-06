@@ -1,0 +1,65 @@
+I didn't find a structural error that explains the points. What I found instead points to a hardware or teaching problem: under load, the arm isn't where its pulses say. I ran 32 model variants offline; none passes the sanity checks, so nothing is saved. Raising DESCENT_SAFETY_OFFSET_MM to 100 and TEACH_APPROACH_Z_MM to 130 is committed (86aff32), labelled as temporary for the ~85 mm gap. Tests pass.
+
+The data is 8 points: your 7, plus the 1,1 point from run-165010, which is valid and was taught with different pulses than the first 1,1.
+
+1. Direction flips and the reversed shoulder curve
+Each flip mirrors the joint about your straight-up pose, so it can't be seen there. Offsets are fitted freely. RMS values are in mm; "park" is the lowest joint at the park pulses.
+
+Model	S1	S2	S3	S4	Sag	Before	After	Held out	Park	Checks
+As configured	−10.9	−73.1	+15.5	+8.0	−18.7	92.6	11.2	14.3	−25	fail
+Flip S2	+155	+50	−72	+5	+147	232	162	192	13	fail
+Flip S3	−11	−120	+304	−52	+41	370	81	153	32	fail
+Flip S4	−10	−50	−23	−164	−80	303	205	110	16	fail
+Flip S2+S3	+18	−190	+49	−136	−141	446	187	209	147	fail
+Flip S2+S4	−11	−7	−63	+341	+87	395	31	208	20	fail
+Flip S3+S4	−11	−170	+50	+135	−56	332	49	158	−1	fail
+Flip S2+S3+S4	−11	−130	+18	+153	+12	343	24	41	61	fail
+S2 curve reversed	−9	+122	+50	−50	+36	283	100	177	21	fail
+Every flip makes things 3 to 5 times worse before fitting and stays worse after. Without the tag tilt the ranking is the same. So the configured directions are right, and no sign error is hiding in the curves.
+
+2. Direction test from the straight-up pose
+The [toward / away from] and [left / right] blanks in your message were still unfilled, so I've changed nothing in config. Here's what the model expects for +200 µs on each joint:
+
+Joint, +200 µs	Model expects
+Shoulder 1400 → 1600	+18.8°: the arm leans away from the board, past vertical
+Elbow 1500 → 1700	−19.8°: the forearm tips toward the board
+Wrist pitch 1500 → 1700	−19.1°: the gripper tips toward the board
+Base 1400 → 1600	+17.9°: turns left, seen from behind the base looking at the board
+Send me what you see and I'll fix any mismatch. The table above already says the signs agree with your taught points.
+
+3. Other structural candidates I tested
+I held the offsets close to your straight-up check (S2 within 2°, S3 and S4 within 3°) and added one candidate at a time:
+
+shoulder or elbow droop, constant or growing with reach,
+a wrong scale on the S2, S3 or S4 calibration curve,
+wrong link lengths,
+a different tool length, tool angle or sideways tool offset,
+a different base height,
+servo channels swapped between S2, S3 and S4.
+None gets below about 10 mm after the fit or 13 mm held out, even on the 5 middle and near row points alone. Every one puts the park pose below the table. The data pulls the shoulder to −20 to −37° no matter how tightly the prior holds it.
+
+Best refits (all fail the checks):
+
+Model	After	Held out	Pitch	Notable values
+Tight offsets + tool length + tool angle	9.6	13.1	4.5°	tool +55 mm, tool angle +15°
+Free offsets + shoulder sag (current)	11.2	14.3	9.1°	S2 −73°, sag −19
+Tight offsets + shoulder droop + links	10.5	14.2	5.3°	droop 22°, forearm +24 mm
+What the data does show
+I recovered the real joint angles at each point from your ruler point plus the camera's measured gripper tilt, with no fitting:
+
+Point	Real − commanded: S1	S2	S3	S4
+1,1	−13.0	−41.4	+4.6	+21.2
+1,0	−11.4	−39.7	+15.3	+7.6
+1,2	−11.6	−43.2	+21.5	+3.9
+1,1 (2nd run)	−15.1	−37.1	+9.5	+15.4
+At these poses the arm is nowhere near its commanded configuration. This doesn't depend on any model. At 1,1 the commanded upper arm is 84° (almost vertical) and the forearm is level, which puts the wrist 221 mm up. A grip point at 14 mm needs the wrist at most 127 mm up. So either the shoulder is about 40° further forward, or the forearm hangs straight down. You can tell which by eye.
+Your straight-up check has no gravity torque on the shoulder, so it can't see this.
+The most likely cause is load. Either the MS24 shoulder doesn't hold under torque (stall, supply sag, or a horn slipping only under load), or your hand was holding the arm while you taught. Both would also explain about 10 mm of scatter no model can remove, and why you had to hold it up during the hover run.
+The base aims about 11 to 15° left of what the model says, at every point. This is gravity-free, so it's real. The centre column needed 1503 to 1569 µs, not 1400.
+The far row can't be reached with the configured geometry. The wrist would need to be 229 to 239 mm from the shoulder, but the links reach 210. Either the board is closer than 150 mm (several fits want 13 to 28 mm closer) or a link or the tool is longer than measured.
+What I'd check next
+Shoulder under load. Keep a hand under the arm without touching it, and send the taught 1,1 pulses (1545, 1324, 2367, 2305) from the GUI. Put a phone level on the upper arm. The model expects 83.8° up; the data says about 42°.
+Teaching with support. Were you holding the arm while teaching? If so, the points record your hand position, not the servos'.
+Base aim. Does base 1400 really aim at the board centre?
+Board distance. Re-measure from the base axis to the board centre (configured as 150 mm).
+The analysis scripts are in /tmp/claude-10018/s/102410153864/scratchpad/ (variants.py, structural.py, real_angles.py, swaps.py). That folder can be cleared, so if you want the real-angle reconstruction kept as a repo tool, I can add it.

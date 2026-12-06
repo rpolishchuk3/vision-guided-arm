@@ -4,7 +4,7 @@ runs on a saved data file and in the tests.
 At each calibration pose the arm reports its pulses and the camera measures tag 4 on the wrist:
 its position, and its tilt, which is the direction of the gripper. The model predicts both from
 the pulses: forward kinematics gives the wrist pitch axis (S4), the tag centre sits
-TAG_ABOVE_WRIST_MM behind it along the gripper axis (above it when the gripper points down), and
+at the signed TAG_ABOVE_WRIST_MM offset toward the back of the gripper, and
 the gripper pitch is the sum of the S2, S3 and S4 angles. The fit finds the joint angle offsets,
 the upper arm and forearm lengths, optionally how much the shoulder and elbow sag under the
 arm's weight, and a shift of the board, that make the predictions match the measurements.
@@ -13,9 +13,8 @@ Position across the table comes from where the tag appears in the image, followe
 camera ray down to the predicted tag height. That keeps it independent of the tag's apparent
 size, which only gives the height, much less precisely, so height errors count less.
 
-What the tag position alone cannot tell apart: an S4 offset turns the gripper, which moves the
-tag only 46 mm times the angle, almost the same way at every pose, much like a shift of the
-board. The measured tilt pins the gripper pitch down directly. The priors in
+An S4 offset turns the gripper but moves the tag very little because it is close to the wrist
+axis. The measured tilt constrains the gripper pitch directly. The priors in
 config/calibration_config.py keep values the data cannot separate near the measured model, and
 the fit reports pairs it cannot separate.
 """

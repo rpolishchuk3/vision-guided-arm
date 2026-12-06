@@ -177,17 +177,20 @@ class CorrectionInKinematicsTests(unittest.TestCase):
         # The same pulses end up lower on an arm that sags
         self.assertLess(corrected.forward_pwm(pwm).tcp[2], plain.forward_pwm(pwm).tcp[2] - 3.0)
         self.assertEqual(corrected.angles_to_pwm(corrected.pwm_to_angles(pwm)), pwm)
-        solution = corrected.inverse_kinematics(160.0, 20.0, 60.0, -90.0, None,
+        solution = corrected.inverse_kinematics(160.0, 20.0, 60.0, -80.0, None,
                                                 current=corrected.pwm_to_angles(pwm))[0]
         reached = corrected.forward_pwm(solution.pwm).tcp
         self.assertLess(abs(reached[2] - 60.0), 1.0)
 
-    def test_old_correction_file_without_sag_loads(self):
+    def test_old_correction_remains_readable_but_is_refused_for_motion(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "correction.json"
             path.write_text('{"version": 1, "joint_offsets_deg": [0, 0, 0, 0, 0], "links_mm": [110, 100, 113], '
                             '"board_center_arm_mm": [150, 0]}')
             self.assertEqual(load_kinematic_correction(path).sag_deg_per_100mm, (0.0, 0.0))
+            messages = []
+            self.assertIsNone(kinematic_correction.saved_correction_or_none(messages.append, path))
+            self.assertIn("fitted for a 113 mm tool", messages[0])
 
     def test_board_mismatch_warning(self):
         matching = KinematicCorrection((0.0,) * 5, LINKS, tuple(vision_config.BOARD_CENTER_ARM_MM))
@@ -205,7 +208,7 @@ class CorrectionInKinematicsTests(unittest.TestCase):
 
 
 class TagMathsTests(unittest.TestCase):
-    def test_tag_is_above_the_wrist_when_pointing_down(self):
+    def test_tag_and_tcp_use_the_same_axial_geometry(self):
         # Shoulder up, elbow folded down, wrist pointing the gripper straight down
         angles = (10.0, 60.0, -100.0, -50.0, 0.0)
         pose = forward_kinematics(angles)
@@ -215,6 +218,7 @@ class TagMathsTests(unittest.TestCase):
         self.assertAlmostEqual(tag[0], wrist[0], places=9)
         self.assertAlmostEqual(tag[1], wrist[1], places=9)
         self.assertAlmostEqual(tag[2], wrist[2] + cal.TAG_ABOVE_WRIST_MM, places=9)
+        self.assertAlmostEqual(tag[2] - pose.tcp[2], vision_config.TAG_TO_EFFECTOR_MM, places=9)
 
     def test_tag_center_pixel_is_the_true_centre_in_perspective(self):
         camera = make_camera()

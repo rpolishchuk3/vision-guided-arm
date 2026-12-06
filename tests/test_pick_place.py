@@ -166,17 +166,22 @@ class PickPlaceTests(unittest.TestCase):
         self.assertAlmostEqual(place_height_mm(14.0, 0.0), 14.0 + cfg.PLACE_DROP_MM)
 
     def test_safety_offset_lifts_grasp_and_release_and_keeps_a_descent(self):
-        flat = self.plan((1, 1), (1, 0))
-        with mock.patch.object(cfg, "DESCENT_SAFETY_OFFSET_MM", 40.0):
+        offset = 40.0
+        with mock.patch.object(cfg, "DESCENT_SAFETY_OFFSET_MM", offset):
             lifted = self.plan((1, 1), (1, 0))
-        self.assertAlmostEqual(lifted.grasp_z, flat.grasp_z + 40.0)
-        self.assertAlmostEqual(lifted.place_z, flat.place_z + 40.0)
+        self.assertEqual(lifted.safety_offset_mm, offset)
         self.assertIn("SAFETY", lifted.warnings[0])
 
         # Every hover point is at least MIN_DESCENT_MM above the bottom of its descent
         for index, step in enumerate(lifted.steps):
             if isinstance(step, GripperStep) and step.label != "open the jaws":
                 bottom = lifted.steps[index - 1]
+                if step.action == "grip":
+                    grasp_height = cfg.GRASP_Z_MM + fingertip_drop_mm(bottom.pitch_deg, bottom.roll_deg)
+                    self.assertAlmostEqual(bottom.xyz[2], grasp_height + offset)
+                else:
+                    release_height = place_height_mm(lifted.grasp_z - offset, lifted.piece_tilt_deg)
+                    self.assertAlmostEqual(bottom.xyz[2], release_height + offset)
                 back = index - 1
                 while lifted.steps[back].vertical:
                     back = back - 1

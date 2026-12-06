@@ -24,9 +24,8 @@ all four board tags with the arm parked, and tag 4 when the arm is above the boa
   6. Optionally, back to park by a staged transit, then PWM off.
 
 --fit-only repeats steps 4 and 5 offline on a saved data file (5 only if it has check poses).
-The upper arm and forearm lengths are fitted along with the offsets. A wrong link length hardly
-shows in the tag error (the tag is 159 mm from the grip point, on the other side of the wrist)
-but moves the grip point by several mm, so --offsets-only should only be used for comparison.
+The upper arm and forearm lengths are fitted along with the offsets. With the tag close to the
+wrist pitch axis, small tag errors can coexist with larger errors at the grip point.
 Sag (shoulder and elbow drooping more the further the arm reaches) is fitted too, because in
 simulation an unfitted sag of 3 to 4 degrees per 100 mm left 9 to 23 mm at the cells while the
 tag errors still looked small. --no-sag turns it off. --no-tilt ignores the measured tag tilt.
@@ -374,14 +373,13 @@ class TagMeter:
 
 
 def measured_grip_height(measurement, planned_pitch):
-    """Grip point height estimated from the measured tag: TAG_ABOVE_WRIST_MM plus TOOL_MM further
-    along the gripper. Uses the measured tilt, or the planned pitch when there is none."""
+    """Grip point height at the measured tag-to-effector distance along the gripper axis."""
 
     if measurement.tag_axis is not None:
         down = measurement.tag_axis[2]
     else:
         down = math.sin(math.radians(planned_pitch))
-    return measurement.tag_board_mm[2] + (cal.TAG_ABOVE_WRIST_MM + geom.TOOL_MM) * down
+    return measurement.tag_board_mm[2] + vision_config.TAG_TO_EFFECTOR_MM * down
 
 
 def return_to_park(arm):

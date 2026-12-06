@@ -1,12 +1,14 @@
 """Settings for scripts/calibrate_kinematics.py, the camera-based kinematic calibration.
 Lengths in mm, angles in degrees, times in seconds."""
 
+from config.geometry_config import TOOL_MM
+from config.vision_config import TAG_TO_EFFECTOR_MM
+
 # Step 1: where the wrist tag sits on the arm
 
-# Tag 4 centre above the wrist pitch axis, along the gripper axis, measured with the gripper
-# pointing down: wrist axis 125 mm and tag top 171 mm above the table. Using the wrist axis
-# instead of the grip point keeps the fit independent of TOOL_MM.
-TAG_ABOVE_WRIST_MM = 46.0
+# Signed distance from S4 toward the back of the tool along the gripper axis. The tag and TCP
+# are assumed to lie on this axis. A negative value places the tag on the TCP side of S4.
+TAG_ABOVE_WRIST_MM = TAG_TO_EFFECTOR_MM - TOOL_MM
 
 # Step 2: poses
 
@@ -15,21 +17,20 @@ TAG_ABOVE_WRIST_MM = 46.0
 MIN_POSE_Z_MM = 100.0
 
 # Poses to measure, as (board x, board y, grip point height). Board mm: x from tag 0 toward tag 1,
-# y from tag 0 toward tag 2 (toward the base), grid from 0 to 180. Spread over the board and over
-# heights from 100 to 160 mm, so the arm is measured both stretched out and pulled in. That
-# separates a constant joint offset from sag that grows with how far the arm reaches.
+# y from tag 0 toward tag 2 (toward the base), grid from 0 to 180. Vary reach and height within
+# the measured PWM ranges and the tilt limit to separate joint offsets from sag.
 FIT_POSES = (
-    (90.0, 90.0, 160.0),      # centre, high, first because it is the safest
-    (30.0, 60.0, 140.0),      # between far and middle row, left
+    (90.0, 90.0, 130.0),     # centre, high
+    (30.0, 60.0, 130.0),     # between far and middle row, left
     (150.0, 60.0, 120.0),     # between far and middle row, right
-    (90.0, 30.0, 140.0),      # far row, centre
+    (90.0, 30.0, 125.0),     # far row, centre
     (30.0, 30.0, 100.0),      # far row, left, low: most stretched out
-    (150.0, 30.0, 160.0),     # far row, right, high
-    (30.0, 120.0, 160.0),     # between middle and near row, left, high
+    (150.0, 30.0, 125.0),    # far row, right, high
+    (30.0, 120.0, 120.0),    # between middle and near row, left
     (150.0, 120.0, 100.0),    # between middle and near row, right, low
-    (90.0, 120.0, 120.0),     # between middle and near row, centre
-    (30.0, 150.0, 120.0),     # near row, left
-    (150.0, 150.0, 140.0),    # near row, right
+    (90.0, 90.0, 105.0),      # centre, low
+    (30.0, 90.0, 110.0),      # middle row, left
+    (150.0, 90.0, 125.0),     # middle row, right, high
     (90.0, 60.0, 100.0),      # between far and middle row, centre, low
 )
 
@@ -37,8 +38,8 @@ FIT_POSES = (
 VALIDATION_POSES = (
     (60.0, 90.0, 130.0),
     (120.0, 45.0, 110.0),
-    (120.0, 135.0, 150.0),
-    (60.0, 135.0, 105.0),
+    (120.0, 110.0, 120.0),
+    (60.0, 110.0, 105.0),
 )
 
 # The pitch of each pose is chosen as close to straight down as possible while every joint stays
@@ -153,8 +154,6 @@ TEACH_MAX_JOINT_STEP_DEG = 15.0
 TEACH_CELLS = ((0, 0), (0, 2), (2, 0), (2, 2), (1, 1), (1, 0), (0, 1), (2, 1), (1, 2))
 
 # Model height of the grip point when the jog moves above the next cell by itself.
-# TEMPORARY: the model puts the real arm about 85 mm lower than planned, so this is about 45 mm
-# in reality. Lower it once the structural model error is found.
 TEACH_APPROACH_Z_MM = 130.0
 
 # After the space key holds the arm, wait this long for the bridge's reply, which reports the

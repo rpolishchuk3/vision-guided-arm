@@ -102,9 +102,8 @@ class Arm:
 
     # Step 2: connecting and enabling
 
-    def connect(self, port, correction=None):
-        """Open the port and wait for the bridge handshake, which reports limits and pulses.
-        correction is an optional robot.kinematic_correction.KinematicCorrection for the kinematics."""
+    def connect_controller(self, port):
+        """Read the bridge's limits and pulses for direct servo control."""
 
         self.last_error = None
         self.client.connect(port)
@@ -115,6 +114,11 @@ class Arm:
             return event is not None and event["type"] == "hello"
 
         self._wait_for(hello, cfg.CONNECT_TIMEOUT_S, "the ESP32 handshake")
+
+    def connect(self, port, correction=None):
+        """Connect to the bridge and build the kinematics with the optional correction."""
+
+        self.connect_controller(port)
         if "sync" not in self.client.capabilities:
             raise ArmError("This bridge cannot do synchronized moves. Upload the current firmware.")
 
@@ -310,28 +314,44 @@ class Arm:
             return solution
         raise ArmError("No IK solution passed the table check: " + problems[0])
 
-    # Step 4: gripper
+    # Step 4: individual servo moves
 
-    def set_gripper(self, pulse):
-        """Move the gripper to a pulse and wait until it gets there."""
+    def move_servo(self, motor, pulse):
+        """Send one enabled motor a PWM target. The bridge reports commanded PWM.
 
-        if self.pulses[GRIPPER_MOTOR] is None:
-            raise ArmError("The gripper motor is off. Enable it first.")
-        low, high = self.limits(GRIPPER_MOTOR)
+        The caller must check physical clearance for this direct joint move.
+        """
+
+        name = self.motors[motor]["name"]
+        if self.pulses[motor] is None:
+            raise ArmError("Motor {} ({}) is off. Enable it first.".format(motor, name))
+        low, high = self.limits(motor)
         if pulse < low or pulse > high:
-            raise ArmError(firmware_limit_message((low, high)))
-        if self.pulses[GRIPPER_MOTOR] == pulse:
+            if motor == GRIPPER_MOTOR:
+                raise ArmError(firmware_limit_message((low, high)))
+            raise ArmError("Motor {} pulse {} us is outside {}-{} us.".format(motor, pulse, low, high))
+        if self.pulses[motor] == pulse:
             return
-        if not self.client.move(GRIPPER_MOTOR, pulse):
-            raise ArmError("Could not send the gripper move.")
+        self.last_error = None
+        if not self.client.move(motor, pulse):
+            raise ArmError("Could not send the move for motor {}.".format(motor))
 
         # The bridge sends a busy state when the move starts and a final one when it ends
         def arrived(event):
-            if event is None or event["type"] != "state" or int(event["motor"]) != GRIPPER_MOTOR:
+            if event is None:
+                if self.last_error is not None:
+                    raise ArmError(self.last_error)
+                return False
+            if event["type"] != "state" or int(event["motor"]) != motor:
                 return False
             return event["pulse"] == pulse and not event["busy"]
 
-        self._wait_for(arrived, cfg.MOVE_TIMEOUT_S, "the gripper")
+        self._wait_for(arrived, cfg.MOVE_TIMEOUT_S, "motor {} ({})".format(motor, name))
+
+    def set_gripper(self, pulse):
+        """Move the gripper to a pulse and wait until the bridge finishes the move."""
+
+        self.move_servo(GRIPPER_MOTOR, pulse)
 
     def _calibration(self):
         if self.gripper is None:

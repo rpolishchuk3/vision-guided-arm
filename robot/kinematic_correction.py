@@ -13,6 +13,7 @@ from tempfile import NamedTemporaryFile
 
 from config import calibration_config as cal
 from config import vision_config
+from config.geometry_config import TOOL_MM
 
 
 CORRECTION_PATH = Path(__file__).resolve().parents[1] / "config" / cal.CORRECTION_FILE
@@ -182,12 +183,18 @@ SAVE_ANYWAY_TEXT = "save anyway"
 
 
 def saved_correction_or_none(say=print, path=CORRECTION_PATH):
-    """Load the saved correction for the real arm after checking it at the park pose. A
-    correction that puts the arm below the table at park is refused (None). Implausible values,
-    a large park shift and a changed board placement give warnings."""
+    """Load the saved correction for the real arm after checking its tool length and park pose."""
 
     correction = load_kinematic_correction(path)
     if correction is None:
+        return None
+
+    # Both fitters keep the measured tool length fixed while finding the correction.
+    tool = correction.links_mm[2]
+    if tool != TOOL_MM:
+        say("REFUSED the kinematic correction in {}: it was fitted for a {} mm tool, but TOOL_MM is {} mm. "
+            "Refit the raw measurements with the current geometry. Planning with the measured model.".format(
+                path, tool, TOOL_MM))
         return None
 
     problems, warnings = park_check(correction)

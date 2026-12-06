@@ -50,9 +50,8 @@ PIECE_TILT_WARN_DEG = 5.0
 # real run scraped the board, and a --hover-only run with 40 mm was still too low. Set to 0 only
 # after scripts/teach_points.py (or calibrate_kinematics.py) has been run and a --hover-only run
 # lands on the cell centres.
-# TEMPORARY, while the model puts the real arm about 85 mm lower than planned (taught points of
-# 2026-12-05: model grip point 70 to 100 mm above the ruler height). 55 would have put the row 0
-# hovers at about the table. Remove it once the structural model error is found and calibrated.
+# TEMPORARY margin from the runs with the old geometry. Verify the real approach height with
+# the corrected geometry and joint angles before reducing it.
 DESCENT_SAFETY_OFFSET_MM = 100.0
 
 # Every descent is at least this long. When the safety offset lifts the grasp close to the hover
@@ -85,13 +84,11 @@ TRANSIT_MIN_Z_MM = HANDLE_TOP_MM + GRASP_Z_MM + TRANSIT_MARGIN_MM
 # hang over the cell edges
 BOARD_KEEPOUT_MARGIN_MM = 30.0
 
-# Pose to wait in above the board centre, between moves and before parking. Board centre in
-# board mm is (90, 90). Straight down above the centre the wrist leaves its measured calibration
-# points (2420 us) above about 93 mm. At 120 mm with the gripper 10 degrees off vertical, tip
-# away from the base, the elbow (2182 us) and the wrist (2400 us) both stay inside them.
+# Pose to wait in above the board centre, between moves and before parking. At 120 mm with the
+# measured 166 mm tool, a -60 degree pitch keeps the wrist inside its measured PWM range.
 READY_BOARD_MM = (90.0, 90.0)
 READY_Z_MM = 120.0
-READY_PITCH_DEG = -80.0
+READY_PITCH_DEG = -60.0
 
 # Staged transit: every move between two points rises straight up to the travel height, crosses
 # at that height, and comes straight down. Never sideways near the board.

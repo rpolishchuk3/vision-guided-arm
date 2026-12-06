@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "offset_mm": [
+    17.73016106134929,
+    -14.64267911419253,
+    -172.07010966782138
+  ],
+  "follow_tilt": false,
+  "rms_before_mm": 25.046084715038027,
+  "rms_after_mm": 12.467821480226991,
+  "data_file": "data/teach_points/run-20261205-160511.json"
+}

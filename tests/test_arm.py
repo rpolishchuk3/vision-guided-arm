@@ -17,6 +17,8 @@ from robot.gripper import GripperCalibration
 SERVO_CONFIG = runpy.run_path(str(Path(__file__).resolve().parents[1] / "esp32" / "servo_config.py"))
 PARK = SERVO_CONFIG["PARK_POSITION"]
 PARK_JOINTS = tuple(PARK[motor] for motor in range(1, 6))
+# A short lift at park gives the protocol tests a valid path with the measured tool length.
+LIFT_JOINTS = (PARK[1], PARK[2] + 25, PARK[3], PARK[4], PARK[5])
 
 
 class FakeBridge:
@@ -190,7 +192,7 @@ class ArmTests(unittest.TestCase):
     def test_move_joints_sends_one_synchronized_move(self):
         self.answers = ["y"]
         self.quietly(self.arm.enable_at_park)
-        target = self.arm.kinematics.inverse_kinematics(140, 0, 100, -90, None, current=self.arm.kinematics.pwm_to_angles(PARK_JOINTS))[0].pwm
+        target = LIFT_JOINTS
         self.quietly(self.arm.move_joints, target)
         start_text = " ".join(str(pulse) for pulse in PARK_JOINTS)
         target_text = " ".join(str(pulse) for pulse in target)
@@ -205,7 +207,7 @@ class ArmTests(unittest.TestCase):
         self.answers = ["y"]
         self.quietly(self.arm.enable_at_park)
         self.bridge.sync_reply = "start"
-        target = self.arm.kinematics.inverse_kinematics(140, 0, 100, -90, None, current=self.arm.kinematics.pwm_to_angles(PARK_JOINTS))[0].pwm
+        target = LIFT_JOINTS
         with self.assertRaisesRegex(ArmError, "starting pulses"):
             self.quietly(self.arm.move_joints, target)
 
@@ -213,7 +215,7 @@ class ArmTests(unittest.TestCase):
         self.answers = ["y"]
         self.quietly(self.arm.enable_at_park)
         self.bridge.ignore_sync = True
-        target = self.arm.kinematics.inverse_kinematics(140, 0, 100, -90, None, current=self.arm.kinematics.pwm_to_angles(PARK_JOINTS))[0].pwm
+        target = LIFT_JOINTS
         with self.assertRaisesRegex(ArmError, "Timed out"):
             self.quietly(self.arm.move_joints, target)
         self.assertEqual(self.bridge.written[-1], "hold")
@@ -221,7 +223,7 @@ class ArmTests(unittest.TestCase):
     def test_move_without_waiting(self):
         self.answers = ["y"]
         self.quietly(self.arm.enable_at_park)
-        target = self.arm.kinematics.inverse_kinematics(140, 0, 100, -90, None, current=self.arm.kinematics.pwm_to_angles(PARK_JOINTS))[0].pwm
+        target = LIFT_JOINTS
         self.assertTrue(self.quietly(self.arm.start_move, target))
         self.assertTrue(self.quietly(self.arm.move_finished, target))
         self.assertEqual(self.arm.joint_pwm(), target)
@@ -233,7 +235,7 @@ class ArmTests(unittest.TestCase):
         self.answers = ["y"]
         self.quietly(self.arm.enable_at_park)
         self.bridge.ignore_sync = True
-        target = self.arm.kinematics.inverse_kinematics(140, 0, 100, -90, None, current=self.arm.kinematics.pwm_to_angles(PARK_JOINTS))[0].pwm
+        target = LIFT_JOINTS
         self.quietly(self.arm.start_move, target)
         self.assertFalse(self.quietly(self.arm.move_finished, target))
         # The bridge answers a hold during a synchronized move like this
@@ -260,8 +262,9 @@ class ArmTests(unittest.TestCase):
     def test_gripper_pulse_outside_the_firmware_limits_is_refused(self):
         self.answers = ["y"]
         self.quietly(self.arm.enable_at_park)
+        above_limit = self.arm.limits(6)[1] + 1
         with self.assertRaisesRegex(ArmError, "servo_config.py"):
-            self.quietly(self.arm.set_gripper, 2300)
+            self.quietly(self.arm.set_gripper, above_limit)
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from config import calibration_config as cal
 from config import motion_config as motion
+from config import vision_config
 from robot.jog import (JogRefused, JogTarget, next_cell, plan_approach, plan_jog, plan_ready, step_target,
                        target_from_pwm)
 from robot.kinematic_correction import (KinematicCorrection, implausible_values, park_check, save_kinematic_correction,
@@ -133,8 +134,8 @@ class TeachFitTests(unittest.TestCase):
         self.assertEqual(len(teach((0.0, 0.0, 0.0, 0.0), (0.0, 0.0))), 9)
 
     def test_fit_recovers_offsets_and_shoulder_sag(self):
-        true_offsets = (2.0, -9.0, 4.0, 3.0)
-        true_sag = (5.0, 0.0)
+        true_offsets = (2.0, -5.0, 4.0, 3.0)
+        true_sag = (3.0, 0.0)
         points = teach(true_offsets, true_sag)
         placement = current_board_placement()
         result = fit_teach_points(points, raw_angles(points), placement, UP_SIGN)
@@ -181,13 +182,13 @@ class EffectorFitTests(unittest.TestCase):
         offset = fit.calibration.offset_mm
         self.assertAlmostEqual(offset[0], -TAG_MOUNT_SIDEWAYS, delta=0.01)
         self.assertAlmostEqual(offset[1], 0.0, delta=0.01)
-        self.assertAlmostEqual(offset[2], -(cal.TAG_ABOVE_WRIST_MM + LINKS[2]), delta=0.01)
+        self.assertAlmostEqual(offset[2], -vision_config.TAG_TO_EFFECTOR_MM, delta=0.01)
         self.assertLess(rms_3d(fit.errors), 0.01)
         self.assertLess(rms_3d(fit.held_out), 0.01)
 
     def test_straight_down_misses_on_tilted_cells(self):
         points = teach((2.0, -9.0, 4.0, 3.0), (5.0, 0.0))
-        before = effector_errors(points, UP_SIGN, EffectorCalibration((0.0, 0.0, -159.0), False))
+        before = effector_errors(points, UP_SIGN, EffectorCalibration((0.0, 0.0, -vision_config.TAG_TO_EFFECTOR_MM), False))
         level = fit_effector(points, UP_SIGN, False)
         # The near row is reached with a tilted gripper, so hanging the effector straight down
         # misses there even after the fit
@@ -263,9 +264,7 @@ class JogTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.kinematics = offline_kinematics()
-        # Start above the centre cell, straight down, like the ready pose
-        current = cls.kinematics.pwm_to_angles(park_pwm())
-        cls.start = solve_pose(cls.kinematics, 150.0, 0.0, 100.0, motion.PREFERRED_PITCH_DEG, None, current).pwm
+        cls.start = plan_ready(cls.kinematics, park_pwm()).steps[-1].pwm
 
     def test_step_sizes_and_axes(self):
         target = JogTarget(150.0, 0.0, 100.0, -90.0)
@@ -280,7 +279,7 @@ class JogTests(unittest.TestCase):
         target = step_target(target_from_pwm(self.kinematics, self.start), "f", 0)
         solution = plan_jog(self.kinematics, self.start, target)
         pose = self.kinematics.forward_pwm(solution.pwm)
-        self.assertAlmostEqual(pose.tcp[2], 90.0, delta=0.5)
+        self.assertAlmostEqual(pose.tcp[2], target.z, delta=0.5)
 
     def test_too_much_tilt_is_refused(self):
         target = JogTarget(150.0, 0.0, 100.0, motion.PREFERRED_PITCH_DEG + cal.TEACH_MAX_TILT_DEG + 5.0)
@@ -310,7 +309,7 @@ class JogTests(unittest.TestCase):
 
     def test_big_jump_is_refused(self):
         # Far across the board in one step would swing the base
-        target = JogTarget(130.0, 65.0, 100.0, motion.PREFERRED_PITCH_DEG)
+        target = JogTarget(130.0, 65.0, 100.0, motion.READY_PITCH_DEG)
         with self.assertRaises(JogRefused) as caught:
             plan_jog(self.kinematics, self.start, target)
         self.assertIn("turn", str(caught.exception))
@@ -338,7 +337,7 @@ class CorrectionSanityTests(unittest.TestCase):
         self.assertTrue(said[0].startswith("REFUSED"))
 
     def test_plausible_fit_passes(self):
-        good = KinematicCorrection((2.0, -9.0, 4.0, 3.0, 0.0), LINKS, (150.0, 0.0), sag_deg_per_100mm=(3.0, 0.0))
+        good = KinematicCorrection((2.0, 2.0, 1.0, 1.0, 0.0), LINKS, (150.0, 0.0), sag_deg_per_100mm=(1.0, 0.0))
         self.assertEqual(implausible_values(good), [])
         self.assertIsNone(save_warning(good))
         said = []

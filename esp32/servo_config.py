@@ -47,8 +47,8 @@ SERVOS = {
     },
     6: {
         'name': 'Gripper', 'model': 'MG996R', 'channel': 10,
-        # 1200 is wide open and 2100 fully closed with nothing in the jaws
-        'min_us': 1200, 'max_us': 2100, 'center_us': 1900,
+        # Manually tested PWM limits. Pick-and-place uses the saved grasp and release pulses.
+        'min_us': 400, 'max_us': 2600, 'center_us': 1900,
         'speed': DEFAULT_SPEED, 'accel': DEFAULT_ACCEL,
     },
 }
