@@ -277,13 +277,15 @@ To set up the wrist camera by itself, connect its USB cable to the laptop and ru
 python -m vision.setup_wrist --camera 1
 ```
 
-The preview shows the detected orange center and its pixel offset from the crosshair. Adjust the mount and focus with the wrist at pickup hover. With the jaws physically centered over a cylinder, left-click the center of its orange top and copy the printed `--pickup-pixel U V` values. Right-click the top rim and copy the printed radius. Use the rim measurement for the blue O, whose orange support bar can shift the center of the color blob.
+The preview shows the detected orange center and its pixel offset from the crosshair. Adjust the mount and focus with the wrist at pickup hover. With the jaws physically centered over a cylinder, left-click the center of its orange top, right-click the top rim, and press **S** to save. Use the rim measurement for the blue O, whose orange support bar can shift the center of the color blob.
 
-**Servo the arm to the orange center.** Close the setup preview to free the camera, then launch `python -m gui.robot_control`. In **Wrist alignment**, enter the same camera index and recorded **Pickup U**, **Pickup V** and **Handle radius (px)**. If the radius is left empty, the GUI uses the center of the orange color blob.
+**Servo the arm to the orange center.** Close the setup preview to free the camera, then launch `python -m gui.robot_control`. **Wrist alignment** loads the saved camera index, **Pickup U**, **Pickup V**, and **Handle radius (px)**. If the radius is left empty, the GUI uses the center of the orange color blob.
 
 1. With one stationary orange target visible at pickup hover, click **Teach**. Wait for the arm to settle fully before each teach.
 2. Jog in X using **Jog +X** or **Jog −X**, wait for the arm to settle, and click **Teach** again. Then jog in Y using **Jog +Y** or **Jog −Y**, wait, and click **Teach** a third time. **Step (mm)** starts at 0.5 mm. If a jog produces too little movement for teaching, take another jog in the same direction while the orange top stays in view. Leave the piece in place through all three samples.
 3. At the taught hover Z and orientation, bring the arm within 15 mm of the first taught position with one orange target visible. Click **Align XY**. The arm limits each commanded correction to **Step (mm)**, checks the camera again after each move, and stops within 3 pixels or when it reaches the step limit. **Hold / cancel motion** stops the sequence. Lower to the known grasp Z using Cartesian control after alignment.
+
+After the third successful **Teach**, Robot Arm Control saves the hover pose, alignment mapping, camera settings, and step size to the local, Git-ignored file `config/wrist_profile.json`. It loads this file at startup and shows the saved hover pose. Use **Save** if you change the step size and want to keep it. Re-teach after changing the camera mount, camera resolution, pickup point, target radius, or arm calibration. **Reset** starts a new teaching session. The saved profile is replaced after all three new readings succeed.
 
 Use this mode for X and O pieces with orange pickup cylinders. The overhead camera uses the board tags for workspace coordinates and marks orange candidates. Click a marked center to print its approximate arm X/Y. The wrist camera reports the difference between the nearest orange center and the pickup crosshair in camera pixels. Grasp Z is a configured height above the board.
 

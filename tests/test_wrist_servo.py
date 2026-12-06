@@ -1,17 +1,77 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 
 from gui.wrist_servo import WristServo
+from vision.wrist_profile import HoverPose, WristAlignment, WristProfile, load_wrist_profile, save_wrist_profile
 
 
 class WristServoTests(unittest.TestCase):
+    def test_third_teach_saves_profile_for_next_launch(self):
+        servo = object.__new__(WristServo)
+        reference = HoverPose((180.0, 10.0, 50.0), -90.0, 0.0)
+        x_pose = HoverPose((181.0, 10.0, 50.0), -90.0, 0.0)
+        y_pose = HoverPose((181.0, 11.0, 50.0), -90.0, 0.0)
+        servo.reference = reference
+        servo.samples = [(reference, (110.0, 120.0)), (x_pose, (100.0, 120.0))]
+        servo.settings = Mock(return_value=(1, (110, 120), 20.0))
+        servo.taught_settings = servo.settings()
+        servo.pose = Mock(return_value=(None, None, y_pose))
+        servo.observe = Mock(return_value=(100.0, 110.0))
+        servo.frame_size = (640, 480)
+        servo.step_mm = Mock(return_value=0.25)
+        servo.remaining = 0
+        servo.mapping = None
+        servo.capture = None
+        servo.message = Mock()
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "wrist_profile.json"
+            with patch("gui.wrist_servo.save_wrist_profile", side_effect=lambda profile: save_wrist_profile(profile, path)):
+                servo.teach()
+            saved = load_wrist_profile(path)
+
+        self.assertEqual(saved, WristProfile(1, (110, 120), 20.0, (640, 480), 0.25,
+                                           WristAlignment(reference, ((-0.1, 0.0), (0.0, -0.1)))))
+        servo.message.set.assert_called_once()
+        self.assertIn("Calibration ready and saved", servo.message.set.call_args.args[0])
+
+    def test_saved_resolution_mismatch_rejects_camera_observation(self):
+        servo = object.__new__(WristServo)
+        servo.frame_size = (640, 480)
+        servo.capture = Mock()
+        servo.capture.read.return_value = np.zeros((240, 320, 3), dtype=np.uint8)
+
+        with self.assertRaisesRegex(ValueError, "resolution changed"):
+            servo.observe(1, (110, 120), 20.0)
+
+    def test_load_restores_saved_fields_and_alignment_without_teaching(self):
+        servo = object.__new__(WristServo)
+        servo.fields = [Mock() for index in range(4)]
+        servo.step_entry = Mock()
+        servo.message = Mock()
+        hover = HoverPose((180.0, 10.0, 50.0), -90.0, 0.0)
+        alignment = WristAlignment(hover, ((-0.1, 0.0), (0.0, -0.1)))
+        profile = WristProfile(1, (110, 120), 20.0, (640, 480), 0.25, alignment)
+
+        with patch("gui.wrist_servo.load_wrist_profile", return_value=profile):
+            servo.load()
+
+        self.assertEqual(servo.taught_settings, profile.settings)
+        self.assertEqual(servo.reference, hover)
+        self.assertEqual(servo.frame_size, (640, 480))
+        np.testing.assert_array_equal(servo.mapping, alignment.mapping)
+        servo.fields[1].insert.assert_called_once_with(0, "110")
+        servo.step_entry.insert.assert_called_once_with(0, "0.25")
+        self.assertIn("Saved calibration loaded", servo.message.set.call_args.args[0])
+
     def test_alignment_moves_toward_target_with_bounded_xy_and_stops_at_pickup(self):
         servo = object.__new__(WristServo)
         pose = SimpleNamespace(tcp=(180.0, 10.0, 50.0), pitch_deg=-90.0, roll_deg=0.0)
-        servo.samples = [(pose, (100.0, 100.0))]
+        servo.reference = pose
         servo.settings = Mock(return_value=(1, (100, 100), 20.0))
         servo.taught_settings = servo.settings()
         # Moving the camera in +X moves the orange image toward -U.

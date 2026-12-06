@@ -5,6 +5,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from config.vision_config import PICKUP_MIN_RADIUS_PX, WRIST_CAMERA_INDEX
+from vision.wrist_profile import HoverPose, WristAlignment, WristProfile, load_wrist_profile, save_wrist_profile
 
 
 class WristServo(ttk.LabelFrame):
@@ -13,6 +14,8 @@ class WristServo(ttk.LabelFrame):
         self.app = app
         self.samples = []
         self.mapping = None
+        self.reference = None
+        self.frame_size = None
         self.capture = None
         self.pending = None
         self.expected = None
@@ -41,10 +44,58 @@ class WristServo(ttk.LabelFrame):
             ('Jog +Y', lambda: self.jog(0, 1)),
             ('Jog −Y', lambda: self.jog(0, -1)),
             ('Reset', self.reset),
+            ('Save', self.save),
             ('Align XY', self.start),
         ):
             ttk.Button(buttons, text=label, command=action).pack(side='left', padx=3)
         ttk.Label(self, textvariable=self.message, wraplength=740).pack(anchor='w')
+        self.load()
+
+    def load(self):
+        try:
+            profile = load_wrist_profile()
+            if profile is None:
+                return
+            radius = '' if profile.radius is None else str(profile.radius)
+            camera_fields = (profile.camera, *profile.pickup, radius)
+            for field, value in zip(self.fields + [self.step_entry], (*camera_fields, profile.step_mm)):
+                field.delete(0, tk.END)
+                field.insert(0, str(value))
+            self.frame_size = profile.frame_size
+            if profile.alignment is None:
+                self.message.set('Wrist camera settings loaded. Teach three hover positions once.')
+                return
+
+            import numpy as np
+
+            self.taught_settings = profile.settings
+            self.reference = profile.alignment.hover
+            self.mapping = np.asarray(profile.alignment.mapping)
+            self.message.set(self.ready_message('Saved calibration loaded'))
+        except (OSError, ImportError, ValueError) as exc:
+            self.message.set(f'Could not load wrist calibration: {exc}')
+
+    def ready_message(self, status):
+        x, y, z = self.reference.tcp
+        return (f'{status}. Hover near X {x:.1f}, Y {y:.1f}, Z {z:.1f} mm, '
+                f'pitch {self.reference.pitch_deg:.1f}°, roll {self.reference.roll_deg:.1f}°. Then click Align XY.')
+
+    def save(self):
+        if self.remaining:
+            return
+        if self.mapping is None:
+            self.message.set('Finish the three Teach readings before saving alignment.')
+            return
+        try:
+            settings = self.settings()
+            if settings != self.taught_settings:
+                raise ValueError('Camera settings changed. Restore them or reset and teach again.')
+            mapping = tuple(tuple(float(value) for value in row) for row in self.mapping)
+            alignment = WristAlignment(self.reference, mapping)
+            save_wrist_profile(WristProfile(*settings, self.frame_size, self.step_mm(), alignment))
+            self.message.set(self.ready_message('Calibration ready and saved'))
+        except (OSError, ValueError) as exc:
+            self.message.set(f'Calibration ready for this session. Could not save: {exc}')
 
     def settings(self):
         camera, u, v = (int(field.get()) for field in self.fields[:3])
@@ -68,7 +119,7 @@ class WristServo(ttk.LabelFrame):
 
         if self.capture is None:
             try:
-                self.capture = FrameSource(camera)
+                self.capture = FrameSource(camera, frame_size=self.frame_size)
             except SystemExit as exc:
                 raise ValueError(str(exc)) from exc
         try:
@@ -77,7 +128,10 @@ class WristServo(ttk.LabelFrame):
                 frame = self.capture.read()
         except SystemExit as exc:
             raise ValueError(str(exc)) from exc
-        if pickup[0] >= frame.shape[1] or pickup[1] >= frame.shape[0]:
+        frame_size = frame.shape[1], frame.shape[0]
+        if self.frame_size is not None and self.frame_size != frame_size:
+            raise ValueError('Wrist resolution changed. Restore the saved resolution or reset and teach again.')
+        if pickup[0] >= frame_size[0] or pickup[1] >= frame_size[1]:
             raise ValueError('Pickup pixel is outside the wrist frame.')
         if radius is not None and radius > min(frame.shape[:2]) / 2:
             raise ValueError('Handle radius is too large for the wrist frame.')
@@ -88,6 +142,7 @@ class WristServo(ttk.LabelFrame):
             raise ValueError('No orange target detected. Check that the whole orange top is in view and lit.')
         if len(centers) > 1:
             raise ValueError(f'{len(centers)} orange targets detected. Clear other orange objects from the view.')
+        self.frame_size = frame_size
         return centers[0]
 
     def release(self):
@@ -110,7 +165,9 @@ class WristServo(ttk.LabelFrame):
             return
         self.samples.clear()
         self.mapping = None
-        self.message.set('Teach the starting hover, then a small X jog and a small Y jog.')
+        self.reference = None
+        self.frame_size = None
+        self.message.set('Teach the starting hover, then an X jog and a Y jog. The saved profile is kept until you finish.')
 
     def pose(self):
         control = self.app.cartesian
@@ -121,7 +178,7 @@ class WristServo(ttk.LabelFrame):
         return start, model, model.forward_pwm(start)
 
     def check_hover(self, pose):
-        reference = self.samples[0][0]
+        reference = self.reference
         if (abs(pose.tcp[2] - reference.tcp[2]) > 1.0
                 or abs(pose.pitch_deg - reference.pitch_deg) > 1.0
                 or abs(pose.roll_deg - reference.roll_deg) > 1.0):
@@ -138,7 +195,7 @@ class WristServo(ttk.LabelFrame):
             reference = pose
             if self.samples and self.mapping is None:
                 self.check_hover(pose)
-                reference = self.samples[0][0]
+                reference = self.reference
             x, y = pose.tcp[:2]
             step = self.step_mm()
             self.move_xy(start, model, x + dx * step, y + dy * step, reference)
@@ -181,6 +238,8 @@ class WristServo(ttk.LabelFrame):
                     raise ValueError('Reset after changing camera, pickup pixel or handle radius.')
                 self.check_hover(pose)
             center = self.observe(*settings)
+            if not self.samples:
+                self.reference = HoverPose(pose.tcp, pose.pitch_deg, pose.roll_deg)
             samples = self.samples + [(pose, center)]
             if len(samples) == 3:
                 xy = np.array([sample[0].tcp[:2] for sample in samples])
@@ -195,11 +254,12 @@ class WristServo(ttk.LabelFrame):
                 self.mapping = np.linalg.solve(pixel_delta, xy_delta)
             self.samples = samples
             self.taught_settings = settings
-            self.message.set((
-                'First position taught. Jog in X, wait, then click Teach.',
-                'Second position taught. Jog in Y, wait, then click Teach.',
-                'Calibration ready. Place one orange target in view and click Align XY.',
-            )[len(samples) - 1])
+            if self.mapping is not None:
+                self.save()
+            elif len(samples) == 1:
+                self.message.set('First position taught. Jog in X, wait, then click Teach.')
+            else:
+                self.message.set('Second position taught. Jog in Y, wait, then click Teach.')
         except (ImportError, ValueError) as exc:
             self.message.set(str(exc))
         finally:
@@ -222,7 +282,7 @@ class WristServo(ttk.LabelFrame):
                 raise ValueError('Camera, pickup pixel or handle radius changed. Reset and teach again.')
             start, model, pose = self.pose()
             self.check_hover(pose)
-            reference = self.samples[0][0]
+            reference = self.reference
             if math.dist(pose.tcp[:2], reference.tcp[:2]) > 15:
                 raise ValueError('Arm is outside the 15 mm radius of the taught starting point.')
             if self.expected is not None and start != self.expected:

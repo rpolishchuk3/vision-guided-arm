@@ -7,11 +7,12 @@ import cv2
 
 from config import vision_config as cfg
 from vision.viewer import FrameSource, display_scale, draw_pickup_alignment, draw_text, show
+from vision.wrist_profile import PROFILE_PATH, WristProfile, load_wrist_profile, save_wrist_profile
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--camera", type=int, default=cfg.WRIST_CAMERA_INDEX, help="OpenCV wrist camera index")
+    parser.add_argument("--camera", type=int, help="OpenCV wrist camera index (saved index by default)")
     parser.add_argument("--pickup-pixel", type=int, nargs=2, metavar=("U", "V"),
                         help="previous pickup pixel in native camera coordinates")
     parser.add_argument("--handle-radius-px", type=float, help="previous orange top radius at hover")
@@ -21,10 +22,25 @@ def main():
     ):
         parser.error("--handle-radius-px must be at least {} pixels".format(cfg.PICKUP_MIN_RADIUS_PX))
 
-    window = "Wrist camera setup"
-    source = FrameSource(args.camera)
-    pickup_pixel = args.pickup_pixel
+    try:
+        profile = load_wrist_profile()
+    except (OSError, ValueError) as exc:
+        print(f"Could not load wrist profile: {exc}", flush=True)
+        profile = None
+    camera = args.camera
+    if camera is None:
+        camera = profile.camera if profile is not None else cfg.WRIST_CAMERA_INDEX
+    saved = profile if profile is not None and profile.camera == camera else None
+    pickup_pixel = tuple(args.pickup_pixel) if args.pickup_pixel is not None else None
     radius_px = args.handle_radius_px
+    if saved is not None:
+        if pickup_pixel is None:
+            pickup_pixel = saved.pickup
+        if radius_px is None:
+            radius_px = saved.radius
+
+    window = "Wrist camera setup"
+    source = FrameSource(camera, frame_size=saved.frame_size if saved is not None else None)
     scale = 1.0
 
     def select_pickup(event, x, y, flags, param):
@@ -36,15 +52,21 @@ def main():
             measured = math.dist(pickup_pixel, (x / scale, y / scale))
             if measured >= cfg.PICKUP_MIN_RADIUS_PX:
                 radius_px = measured
-                print("Handle radius set. Enter {:.1f} in Handle radius (px).".format(radius_px), flush=True)
+                print("Handle radius {:.1f} px. Press S to save.".format(radius_px), flush=True)
 
     try:
         cv2.namedWindow(window)
         cv2.setMouseCallback(window, select_pickup)
-        print("At hover with centered jaws: left-click the orange top center, then right-click its rim.")
+        print("At hover with centered jaws: left-click the orange top center, right-click its rim, then press S.")
         while True:
             frame = source.read()
             height, width = frame.shape[:2]
+            frame_size = (width, height)
+            if saved is not None and frame_size != saved.frame_size:
+                print("Wrist resolution changed. Set the pickup point and rim again.", flush=True)
+                pickup_pixel = tuple(args.pickup_pixel) if args.pickup_pixel is not None else None
+                radius_px = args.handle_radius_px
+                saved = None
             aim = pickup_pixel if pickup_pixel is not None else (width // 2, height // 2)
             if not (0 <= aim[0] < width and 0 <= aim[1] < height):
                 raise SystemExit("Pickup pixel is outside the {}x{} camera frame".format(width, height))
@@ -56,9 +78,27 @@ def main():
             label = "Left click center | Right click rim"
             if radius_px is not None:
                 label = "Pickup ({}, {}) | Radius {:.1f} px".format(*aim, radius_px)
-            draw_text(frame, ["", "{}x{} | {} | q: quit".format(width, height, label)])
+            draw_text(frame, ["", "{}x{} | {} | s: save | q: quit".format(width, height, label)])
             show(window, frame, scale)
             key = cv2.waitKey(30) & 0xFF
+            if key == ord("s"):
+                if pickup_pixel is None:
+                    print("Click the center to set the pickup point first.", flush=True)
+                    continue
+                current = WristProfile(camera, pickup_pixel, radius_px, frame_size)
+                if profile is not None and current.settings == profile.settings and frame_size == profile.frame_size:
+                    current = profile
+                elif profile is not None:
+                    current = WristProfile(camera, pickup_pixel, radius_px, frame_size, profile.step_mm)
+                try:
+                    save_wrist_profile(current)
+                except (OSError, ValueError) as exc:
+                    print(f"Could not save wrist camera settings: {exc}", flush=True)
+                else:
+                    profile = current
+                    print(f"Saved wrist camera settings to {PROFILE_PATH}.", flush=True)
+                    if current.alignment is None:
+                        print("Teach three hover positions in Robot Arm Control to save alignment.", flush=True)
             if key in (ord("q"), 27) or cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE) < 1:
                 return
     finally:
