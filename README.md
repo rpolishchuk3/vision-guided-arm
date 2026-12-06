@@ -31,11 +31,12 @@ A low-cost 6-DOF robot arm that uses two cameras to find objects, pick them up, 
 
 ## Overview
 
-Hobby servos such as the MG996 have gear backlash and **no position feedback**, so the arm never knows where it actually is. Instead of buying expensive hardware, this project closes the loop with vision:
+The servos provide no measured joint positions. Robot Arm Control estimates the arm pose from commanded PWM and the joint calibration. The two cameras measure the remaining alignment error.
 
-1. A **side camera** looks down at the workspace. ArUco markers on the board give a homography that maps image pixels to table coordinates in centimetres. If the board is moved or rotated, the mapping is recomputed (**adaptive calibration**).
-2. A **gripper camera** on the end effector measures the remaining offset between the gripper and the target, and the arm corrects itself in small steps before grasping and placing (**visual servoing**).
-3. **Task logic** decides what to pick and where to place it. For tic-tac-toe this is minimax with alpha-beta pruning.
+1. The **overhead FireWire camera** tracks the board and identifies the red X and blue O. Tag 4 gives the overhead loop an approximate gripper position for moving toward the chosen piece.
+2. The **wrist camera** takes over when it finds one stable orange target and centers the jaws on the cylinder. The operator then commands the descent, grip, and lift.
+
+See the [current control flow](#how-it-works) or follow the [setup and test checklist](docs/two-camera-pickup-test.txt). Autonomous tic-tac-toe is planned.
 
 | | |
 |---|---|
@@ -54,7 +55,7 @@ Hobby servos such as the MG996 have gear backlash and **no position feedback**, 
 | Microcontroller | ESP32-S3 mini |
 | Servo driver | PCA9685 16-channel 12-bit PWM board (I2C) |
 | Servo power | Separate 6 V supply (10 A or more recommended; each MG996 can draw up to 2.5 A when stalled) |
-| Side camera | USB webcam on a fixed mount, looking down at the arm and board |
+| Overhead camera | FireWire camera on a fixed mount, looking down at the arm and board |
 | Gripper camera | Small USB camera mounted on the end effector |
 | Computer | Laptop running Python |
 | Task objects | Tic-tac-toe board with 4 ArUco markers, X and O pieces |
@@ -394,26 +395,16 @@ P 1500 1500 1500 1500 1500 1200
 
 ## How it works
 
-Every task follows the same five stages:
+The implemented workflow starts at a physically verified hover and uses **Approach and align** in Robot Arm Control.
 
-1. **Detect** the board and objects with the side camera.
-2. **Decide** the next move with the task logic (minimax for tic-tac-toe).
-3. **Approach and align** above the object using the gripper camera.
-4. **Grasp, lift, and transfer** the object.
-5. **Align with the target and place** the object.
+1. **Select the piece.** Choose X or O, and select a board cell if several pieces share that label. The overhead camera uses the board markers to locate the piece in arm coordinates.
+2. **Approach at hover.** The four corners of tag 4 give its position and orientation. The software rotates the measured tag-to-grip offset to estimate the jaw position. It commands a bounded X/Y correction and reads the cameras again once the arm settles. IK uses Robert's joint calibration to turn each correction into servo commands at the taught Z, pitch, and roll.
+3. **Hand off to the wrist.** Once the wrist camera finds one stable orange target, it takes over from the overhead camera. A partly visible orange patch guides coarse corrections. A stable rim gives the cylinder center for fine alignment. The GUI reports alignment when the rim center is within three pixels of the taught pickup point.
+4. **Check Z and grasp.** The optional wrist Z preview compares the full rim against a known grasp height or a saved grasp rim and reports a correction in millimeters. Use Cartesian Control to descend and lift, and S6 to close the jaws. Placement is also controlled by the operator.
 
-### Visual servoing rule
+Use **Align XY** directly if the piece is already under the jaws. Establish wrist Teach near the intended pickup area and keep only one orange target in the wrist frame. The pickup pixel, handle radius, taught hover pose, and alignment mapping reload from the local `config/wrist_profile.json`.
 
-In stages 3 and 5:
-
-1. The gripper camera measures the offset between the gripper and the target.
-2. The offset is converted from pixels to centimetres.
-3. The arm moves **50%** of the offset toward the target, waits to settle, then measures again.
-4. It stops when the offset is **under 5 mm** or after **5 iterations**.
-
-Moving only half the error each step prevents overshoot caused by camera latency and servo backlash.
-
-### Tic-tac-toe mapping
+### Tic-tac-toe mapping (planned)
 
 | Pipeline | Tic-tac-toe |
 |---|---|
@@ -427,8 +418,8 @@ Moving only half the error each step prevents overshoot caused by camera latency
 ## Calibration
 
 1. **Servo calibration** is available in the [standalone app](tools/servo-calibration/README.md). It saves measured PWM and angle pairs to `config/joint_calibration.json`. The ESP32 servo limits are configured in `esp32/servo_config.py`.
-2. **Lens calibration** (planned, `calibrate`): show a printed checkerboard to each camera from several angles. Saved to `calibration/side_camera.npz` and `tip_camera.npz`.
-3. **Board calibration** (planned, automatic): at the start of each game, the side camera finds the 4 ArUco markers and computes the pixel-to-table homography. Moving the board only requires re-running this step.
+2. **Wrist lens calibration** uses `python -m vision.calibrate_wrist` to fit the camera from checkerboard photos and save a reusable `.npz` file for the [rim-based Z check](#checking-grasp-z-from-the-orange-rim).
+3. **Board calibration** starts with `python -m vision.viewer --setup` to record the printed grid and tags. The overhead tracker refreshes the mapping when it sees the markers. If the board moves relative to the robot base, verify its placement in `config/vision_config.py`.
 
 ---
 
