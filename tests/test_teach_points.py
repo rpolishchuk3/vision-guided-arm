@@ -25,6 +25,7 @@ from robot.pick_place import offline_kinematics, park_pwm, pitch_candidates, sol
 from robot.teach_fit import (TagPose, TeachPoint, average_tag_poses, effector_errors, fit_effector, fit_teach_points,
                              gripper_direction, load_teach_run, rms_3d, save_teach_run, true_arm_point,
                              true_board_point)
+from vision.board import GRID_MM, cell_center_board
 from vision.camera import (EffectorCalibration, default_effector_calibration, load_effector_calibration,
                            save_effector_calibration)
 
@@ -54,8 +55,8 @@ def arm_point_to_board(placement, point):
 
     dx = point[0] - placement.center_arm_mm[0]
     dy = point[1] - placement.center_arm_mm[1]
-    board_x = 90.0 + dx * placement.x_in_arm[0] + dy * placement.x_in_arm[1]
-    board_y = 90.0 + dx * placement.y_in_arm[0] + dy * placement.y_in_arm[1]
+    board_x = GRID_MM / 2 + dx * placement.x_in_arm[0] + dy * placement.x_in_arm[1]
+    board_y = GRID_MM / 2 + dx * placement.y_in_arm[0] + dy * placement.y_in_arm[1]
     return np.array([board_x, board_y, UP_SIGN * point[2]])
 
 
@@ -121,13 +122,15 @@ def raw_angles(points):
 class TeachFitTests(unittest.TestCase):
     def test_true_point_of_a_cell(self):
         placement = current_board_placement()
-        self.assertEqual(true_board_point(1, 0, 14.0), (30.0, 90.0, 14.0))
+        board_x, board_y = cell_center_board(1, 0)
+        self.assertEqual(true_board_point(1, 0, 14.0), (board_x, board_y, 14.0))
+        self.assertEqual((board_x, board_y), (0.5 * vision_config.CELL_MM, 1.5 * vision_config.CELL_MM))
         point = TeachPoint((1, 0), 14.0, (1400, 1000, 2000, 2000, 1500), true_board_point(1, 0, 14.0))
         x, y, z = true_arm_point(placement, point)
         center = placement.center_arm_mm
         # Cell 1,0 is the middle of the far-left column: the board's x axis is the arm's -y
         self.assertAlmostEqual(x, center[0])
-        self.assertAlmostEqual(y, center[1] + 60.0)
+        self.assertAlmostEqual(y, center[1] + vision_config.CELL_MM)
         self.assertEqual(z, 14.0)
 
     def test_every_cell_is_taught_in_simulation(self):
@@ -317,7 +320,7 @@ class JogTests(unittest.TestCase):
 
 class CorrectionSanityTests(unittest.TestCase):
     # The fit of the first taught run, which put the park pose below the table
-    BAD = KinematicCorrection((-10.49, -80.64, 17.63, 6.10, 0.0), LINKS, (150.0, 0.0),
+    BAD = KinematicCorrection((-10.49, -80.64, 17.63, 6.10, 0.0), LINKS, vision_config.BOARD_CENTER_ARM_MM,
                               sag_deg_per_100mm=(-21.84, 0.0))
 
     def test_first_taught_fit_is_implausible_and_fails_at_park(self):
@@ -337,7 +340,7 @@ class CorrectionSanityTests(unittest.TestCase):
         self.assertTrue(said[0].startswith("REFUSED"))
 
     def test_plausible_fit_passes(self):
-        good = KinematicCorrection((2.0, 2.0, 1.0, 1.0, 0.0), LINKS, (150.0, 0.0), sag_deg_per_100mm=(1.0, 0.0))
+        good = KinematicCorrection((2.0, 2.0, 1.0, 1.0, 0.0), LINKS, vision_config.BOARD_CENTER_ARM_MM, sag_deg_per_100mm=(1.0, 0.0))
         self.assertEqual(implausible_values(good), [])
         self.assertIsNone(save_warning(good))
         said = []

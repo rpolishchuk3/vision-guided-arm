@@ -1,6 +1,8 @@
 """Pick-and-place and gripper settings. Lengths in mm (arm frame, z up from the table),
 angles in degrees, times in seconds, pulses in microseconds."""
 
+from config.vision_config import CELL_MM, GRID_CELLS
+
 # Step 1: piece geometry, measured with calipers
 
 # Top of the orange cylinder handle above the table
@@ -86,7 +88,7 @@ BOARD_KEEPOUT_MARGIN_MM = 30.0
 
 # Pose to wait in above the board centre, between moves and before parking. At 120 mm with the
 # measured 166 mm tool, a -60 degree pitch keeps the wrist inside its measured PWM range.
-READY_BOARD_MM = (90.0, 90.0)
+READY_BOARD_MM = (CELL_MM * GRID_CELLS / 2, CELL_MM * GRID_CELLS / 2)
 READY_Z_MM = 120.0
 READY_PITCH_DEG = -60.0
 
@@ -149,7 +151,8 @@ DESCENT_STEP_MM = 10.0
 
 # Warn when a pose puts the gripper this close to the base axis below shoulder height.
 # Only the table is modelled by the path check, so this is a warning for the person watching.
-# The near row is at exactly 90 mm, so the limit is above that to always flag it.
+# The near row is one cell nearer than BOARD_CENTER_ARM_MM (81 mm with 58 mm cells and the
+# centre at 139 mm), so the limit is above that to always flag it.
 BASE_WARN_RADIUS_MM = 100.0
 
 # Step 6: gripper behaviour

@@ -2,7 +2,7 @@
 Lengths in mm, angles in degrees, times in seconds."""
 
 from config.geometry_config import TOOL_MM
-from config.vision_config import TAG_TO_EFFECTOR_MM
+from config.vision_config import CELL_MM, TAG_TO_EFFECTOR_MM
 
 # Step 1: where the wrist tag sits on the arm
 
@@ -16,31 +16,46 @@ TAG_ABOVE_WRIST_MM = TAG_TO_EFFECTOR_MM - TOOL_MM
 # still went too low, so the poses stay high until the model is corrected.
 MIN_POSE_Z_MM = 100.0
 
-# Poses to measure, as (board x, board y, grip point height). Board mm: x from tag 0 toward tag 1,
-# y from tag 0 toward tag 2 (toward the base), grid from 0 to 180. Vary reach and height within
-# the measured PWM ranges and the tilt limit to separate joint offsets from sag.
-FIT_POSES = (
-    (90.0, 90.0, 130.0),     # centre, high
-    (30.0, 60.0, 130.0),     # between far and middle row, left
-    (150.0, 60.0, 120.0),     # between far and middle row, right
-    (90.0, 30.0, 125.0),     # far row, centre
-    (30.0, 30.0, 100.0),      # far row, left, low: most stretched out
-    (150.0, 30.0, 125.0),    # far row, right, high
-    (30.0, 120.0, 120.0),    # between middle and near row, left
-    (150.0, 120.0, 100.0),    # between middle and near row, right, low
-    (90.0, 90.0, 105.0),      # centre, low
-    (30.0, 90.0, 110.0),      # middle row, left
-    (150.0, 90.0, 125.0),     # middle row, right, high
-    (90.0, 60.0, 100.0),      # between far and middle row, centre, low
+# Poses to measure, written as (board x, board y) in cells and the grip point height in mm, then
+# turned into board mm with CELL_MM below. Board axes: x from tag 0 toward tag 1, y from tag 0
+# toward tag 2 (toward the base). 0.5 is the middle of the first cell, 1.5 the board centre, 3.0
+# the far grid edge. Vary reach and height within the measured PWM ranges and the tilt limit to
+# separate joint offsets from sag.
+FIT_POSES_CELLS = (
+    (1.5, 1.5, 130.0),      # centre, high
+    (0.5, 1.0, 130.0),      # between far and middle row, left
+    (2.5, 1.0, 120.0),      # between far and middle row, right
+    (1.5, 0.5, 125.0),      # far row, centre
+    (0.5, 0.5, 100.0),      # far row, left, low: most stretched out
+    (2.5, 0.5, 125.0),      # far row, right, high
+    (0.5, 1.8, 120.0),      # between middle and near row, left. Row 2.0 puts S4 past its calibration
+    (2.5, 1.8, 100.0),      # between middle and near row, right, low
+    (1.5, 1.5, 105.0),      # centre, low
+    (0.5, 1.5, 110.0),      # middle row, left
+    (2.5, 1.5, 125.0),      # middle row, right, high
+    (1.5, 1.0, 100.0),      # between far and middle row, centre, low
 )
 
-# Poses that are not used in the fit, only to check it afterwards
-VALIDATION_POSES = (
-    (60.0, 90.0, 130.0),
-    (120.0, 45.0, 110.0),
-    (120.0, 110.0, 120.0),
-    (60.0, 110.0, 105.0),
+# Poses that are not used in the fit, only to check it afterwards, in the same units
+VALIDATION_POSES_CELLS = (
+    (1.0, 1.5, 130.0),
+    (2.0, 0.75, 110.0),
+    (2.0, 1.65, 120.0),     # 1.65 rows keeps S4 inside its calibration with the board at 139 mm
+    (1.0, 1.65, 105.0),
 )
+
+
+def poses_in_board_mm(poses_in_cells):
+    """(board x, board y, height) in mm from poses written in cells, so the poses follow CELL_MM."""
+
+    poses = []
+    for x_cells, y_cells, height in poses_in_cells:
+        poses.append((x_cells * CELL_MM, y_cells * CELL_MM, height))
+    return tuple(poses)
+
+
+FIT_POSES = poses_in_board_mm(FIT_POSES_CELLS)
+VALIDATION_POSES = poses_in_board_mm(VALIDATION_POSES_CELLS)
 
 # The pitch of each pose is chosen as close to straight down as possible while every joint stays
 # inside its measured calibration points. The gripper may lean at most this far from vertical,
@@ -153,8 +168,13 @@ TEACH_MAX_JOINT_STEP_DEG = 15.0
 # they are reachable. (row, col) as in vision/board.py.
 TEACH_CELLS = ((0, 0), (0, 2), (2, 0), (2, 2), (1, 1), (1, 0), (0, 1), (2, 1), (1, 2))
 
-# Model height of the grip point when the jog moves above the next cell by itself.
-TEACH_APPROACH_Z_MM = 130.0
+# Model height of the grip point when the jog moves above the next cell by itself. 130 mm was
+# out of reach over cell (2, 1) once the board moved to 139 mm, so 120 mm.
+TEACH_APPROACH_Z_MM = 120.0
+
+# A saved taught run whose cell centres imply a cell size further than this from CELL_MM was
+# taught with another layout (the first runs used 60 mm cells), so loading it converts it.
+TEACH_CELL_SIZE_TOLERANCE_MM = 0.5
 
 # After the space key holds the arm, wait this long for the bridge's reply, which reports the
 # pulses where the joints stopped. The next jog step starts from them.

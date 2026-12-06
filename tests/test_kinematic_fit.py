@@ -29,6 +29,7 @@ from robot.kinematic_fit import (BoardPlacement, PoseMeasurement, average_sample
                                  tag_center_pixel)
 from robot.kinematics import LINKS, ArmKinematics, commanded_from_real, forward_kinematics, real_from_commanded
 from robot.pick_place import PlanError, offline_kinematics, park_pwm, read_servo_config
+from vision.board import GRID_MM
 from vision.camera import CameraModel, project_board_point
 
 
@@ -37,8 +38,8 @@ def make_camera():
     side. Board z points into the table, as in tests/test_vision.py."""
 
     matrix = np.array([[900.0, 0.0, 640.0], [0.0, 900.0, 480.0], [0.0, 0.0, 1.0]])
-    position = np.array([90.0, 300.0, -vision_config.CAMERA_HEIGHT_MM])
-    look_at = np.array([90.0, 90.0, 0.0])
+    position = np.array([GRID_MM / 2, 300.0, -vision_config.CAMERA_HEIGHT_MM])
+    look_at = np.array([GRID_MM / 2, GRID_MM / 2, 0.0])
 
     forward = look_at - position
     forward = forward / np.linalg.norm(forward)
@@ -55,8 +56,8 @@ def arm_point_to_board(placement, x, y):
 
     dx = x - placement.center_arm_mm[0]
     dy = y - placement.center_arm_mm[1]
-    board_x = 90.0 + dx * placement.x_in_arm[0] + dy * placement.x_in_arm[1]
-    board_y = 90.0 + dx * placement.y_in_arm[0] + dy * placement.y_in_arm[1]
+    board_x = GRID_MM / 2 + dx * placement.x_in_arm[0] + dy * placement.x_in_arm[1]
+    board_y = GRID_MM / 2 + dx * placement.y_in_arm[0] + dy * placement.y_in_arm[1]
     return board_x, board_y
 
 
@@ -118,7 +119,7 @@ class CorrectionInKinematicsTests(unittest.TestCase):
         for joint in geom.JOINTS:
             cls.limits[joint] = (servo["SERVOS"][joint]["min_us"], servo["SERVOS"][joint]["max_us"])
         cls.calibrations = load_calibrations()
-        cls.correction = KinematicCorrection((1.5, -2.0, 3.0, -1.0, 0.0), (112.0, 98.0, geom.TOOL_MM), (150.0, 0.0))
+        cls.correction = KinematicCorrection((1.5, -2.0, 3.0, -1.0, 0.0), (112.0, 98.0, geom.TOOL_MM), vision_config.BOARD_CENTER_ARM_MM)
 
     def test_offsets_are_added_to_the_angles(self):
         plain = ArmKinematics(self.calibrations, self.limits)
@@ -170,7 +171,7 @@ class CorrectionInKinematicsTests(unittest.TestCase):
         self.assertEqual(commanded_from_real(real, (0.0, 0.0)), real)
 
     def test_kinematics_with_sag_reaches_its_ik_targets(self):
-        sagging = KinematicCorrection((0.0,) * 5, LINKS, (150.0, 0.0), sag_deg_per_100mm=(3.0, 2.0))
+        sagging = KinematicCorrection((0.0,) * 5, LINKS, vision_config.BOARD_CENTER_ARM_MM, sag_deg_per_100mm=(3.0, 2.0))
         plain = ArmKinematics(self.calibrations, self.limits)
         corrected = ArmKinematics(self.calibrations, self.limits, sagging)
         pwm = (1400, 1100, 2100, 2300, 1400)
@@ -200,7 +201,7 @@ class CorrectionInKinematicsTests(unittest.TestCase):
         self.assertIn("BOARD_CENTER_ARM_MM", board_mismatch_message(moved))
 
     def test_offline_kinematics_ignores_saved_correction_by_default(self):
-        saved = KinematicCorrection((5.0, 0.0, 0.0, 0.0, 0.0), LINKS, (150.0, 0.0))
+        saved = KinematicCorrection((5.0, 0.0, 0.0, 0.0, 0.0), LINKS, vision_config.BOARD_CENTER_ARM_MM)
         with mock.patch.object(kinematic_correction, "load_kinematic_correction", return_value=saved):
             kinematics = offline_kinematics()
         self.assertEqual(kinematics.offsets, (0.0,) * 5)

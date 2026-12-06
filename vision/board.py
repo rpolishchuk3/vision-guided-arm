@@ -138,7 +138,23 @@ def load_layout(path=LAYOUT_PATH):
         raise FileNotFoundError("No {} yet. Run python vision/viewer.py --setup first.".format(path))
 
     with open(path) as file:
-        return json.load(file)
+        layout = json.load(file)
+    # The tag positions are in board mm measured against the grid clicked at setup, so a layout
+    # made with another cell size puts every cell at the wrong scale
+    if layout_cell_mismatch(layout):
+        print("Warning: {} was made with {} mm cells but CELL_MM is {}. Run python -m vision.viewer --setup "
+              "again.".format(path, layout.get("cell_mm"), cfg.CELL_MM))
+    return layout
+
+
+def layout_cell_mismatch(layout):
+    """True when the layout's stored cell size or grid differs from the config."""
+
+    if abs(float(layout.get("cell_mm", cfg.CELL_MM)) - cfg.CELL_MM) > 1e-6:
+        return True
+    if int(layout.get("grid_cells", cfg.GRID_CELLS)) != cfg.GRID_CELLS:
+        return True
+    return False
 
 
 def board_tag_points(board_tags, layout):

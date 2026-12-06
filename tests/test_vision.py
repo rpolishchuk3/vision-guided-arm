@@ -316,6 +316,15 @@ class VisionTests(unittest.TestCase):
             board_geometry.save_layout(self.layout, path)
             self.assertEqual(board_geometry.load_layout(path), self.layout)
 
+    def test_saved_layout_matches_the_configured_cells(self):
+        # The committed layout was made with the configured cell size and its tags have the printed size
+        layout = board_geometry.load_layout()
+        self.assertFalse(board_geometry.layout_cell_mismatch(layout))
+        self.assertTrue(board_geometry.check_tag_sizes(layout))
+        other = dict(layout)
+        other["cell_mm"] = cfg.CELL_MM + 2.0
+        self.assertTrue(board_geometry.layout_cell_mismatch(other))
+
     def test_board_to_arm_frame(self):
         # Middle cell at BOARD_CENTER_ARM_MM; cell 0,0 is far-left from the base, cell 2,2 near-right
         center = board_geometry.cell_center_arm(1, 1)
