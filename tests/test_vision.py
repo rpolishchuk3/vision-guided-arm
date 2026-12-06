@@ -16,6 +16,7 @@ from vision import board as board_geometry
 from vision.camera import EffectorCalibration, effector_point_board, locate_effector, point_below, tag_pose_board
 from vision.markers import board_tags_only, create_detector, detect_tags
 from vision.pickup import orange_centers
+from vision import viewer
 from vision.tracker import BoardTracker
 from vision.wrist import WristCalibration, WristTracker
 
@@ -263,6 +264,43 @@ class VisionTests(unittest.TestCase):
         # Two tags are still enough to track
         tracker.update(self.scene.render(hidden_tags=(1, 3)))
         self.assertTrue(tracker.status.startswith("Tracking with tags 0 2"))
+
+    def test_overlay_with_no_tags_warns_about_all_four(self):
+        frame = self.scene.render(hidden_tags=(0, 1, 2, 3))
+        tracker = BoardTracker(self.layout)
+        tags = tracker.update(frame)
+        image = frame.copy()
+        status = viewer.overlay_board(image, tags, tracker)
+        self.assertIsNone(tracker.homography)
+        self.assertTrue(status[0].startswith("Board not found"))
+        self.assertEqual(viewer.tag_status_lines(tags), ["Tags visible: none",
+                                                         "WARNING: board tag(s) 0 1 2 3 not visible"])
+
+    def test_overlay_keeps_the_last_grid_when_tags_are_hidden(self):
+        tracker = BoardTracker(self.layout)
+        tracker.update(self.scene.render(gripper=(90.0, 90.0, 200.0)))
+        frame = self.scene.render(hidden_tags=(0, 1, 2))
+        tags = tracker.update(frame)
+        image = frame.copy()
+        viewer.overlay_board(image, tags, tracker)
+        # The red centre dot of cell 1,1 is drawn where the last good fit puts it
+        x, y = board_geometry.cell_center_board(1, 1)
+        u, v = board_geometry.board_to_pixel(tracker.homography, x, y)
+        self.assertEqual(tuple(int(value) for value in image[int(v), int(u)]), viewer.RED)
+        self.assertEqual(viewer.tag_status_lines(tags), ["Tags visible: 3", "WARNING: board tag(s) 0 1 2 not visible"])
+
+    def test_tag_status_names_the_gripper_tag_too(self):
+        tags = {0: None, 1: None, 2: None, 3: None, cfg.GRIPPER_TAG_ID: None}
+        self.assertEqual(viewer.tag_status_lines(tags), ["Tags visible: 0 1 2 3 4"])
+
+    def test_tracker_without_a_layout_shows_tags_but_no_board(self):
+        tracker = BoardTracker(None)
+        tags = tracker.update(self.scene.render())
+        self.assertEqual(sorted(tags), [0, 1, 2, 3])
+        self.assertIsNone(tracker.homography)
+        self.assertIn("--setup", tracker.status)
+        image = self.scene.render().copy()
+        self.assertIn("--setup", viewer.overlay_board(image, tags, tracker)[0])
 
     def test_setup_clicks_in_any_order(self):
         clicks = self.scene.grid_corner_clicks()

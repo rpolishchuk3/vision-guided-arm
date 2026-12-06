@@ -107,16 +107,15 @@ class CameraEye:
                 break
         if self.camera is None:
             self.close()
-            raise cameras.CameraError("Could not lock the board pose: tags 0 to 3 were not all seen with a good fit.")
+            raise cameras.CameraError("Could not lock the board pose: tags 0 to 3 were not all seen with a good fit. "
+                                      "The arm is not moved without it. Check the board with "
+                                      "python -m vision.viewer.")
 
         cv2.namedWindow(self.window)
         cv2.setMouseCallback(self.window, self.on_mouse)
 
     def read(self):
-        ok, frame = self.capture.read()
-        if not ok or frame is None:
-            raise cameras.CameraError("The overhead camera stopped sending frames.")
-        return frame
+        return cameras.read_frame(self.capture)
 
     def board_to_arm(self, x, y):
         return board_geometry.board_to_arm(x, y)

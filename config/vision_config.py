@@ -7,13 +7,20 @@ OVERHEAD_CAMERA_BACKEND = "firewire"
 WRIST_CAMERA_BACKEND = "v4l2"
 
 # FireWire index of the overhead camera. None searches OVERHEAD_CAMERA_SEARCH_INDICES and picks
-# the camera that sees all four board tags. --camera N on the command line uses only index N.
+# the camera that shows the most board tags (the lowest index that sends frames when none shows
+# any). --camera N on the command line uses only index N.
 CAMERA_INDEX = None
 OVERHEAD_CAMERA_SEARCH_INDICES = (0, 1, 2, 3)
 
-# Frames read from each FireWire camera while searching. The first frames after opening can be
-# dark or stale, so a camera only fails the search when none of these shows all board tags.
+# FireWire cameras send dark frames for a moment after opening, so frames are read and thrown
+# away for this long before the board tags are counted
+OVERHEAD_WARMUP_S = 2.0
+
+# Frames compared after the warm-up: the camera's tag count is the most board tags in any of them
 OVERHEAD_PROBE_FRAMES = 15
+
+# A camera read can fail once in a while. This many failed reads in a row mean the camera stopped.
+CAMERA_READ_RETRIES = 10
 
 # Default V4L2 index of the wrist camera. The viewer can override it with --wrist-camera.
 WRIST_CAMERA_INDEX = 1

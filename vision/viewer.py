@@ -49,6 +49,9 @@ class FrameSource:
     def __init__(self, camera_index, image_path=None, frame_size=None, role="overhead"):
         self.capture = None
         self.image = None
+        self.description = "The overhead camera"
+        if role == "wrist":
+            self.description = "The wrist camera"
 
         if image_path is not None:
             self.image = cv2.imread(image_path)
@@ -73,10 +76,10 @@ class FrameSource:
         if self.image is not None:
             return self.image.copy()
 
-        ok, frame = self.capture.read()
-        if not ok:
-            raise SystemExit("Camera stopped sending frames")
-        return frame
+        try:
+            return cameras.read_frame(self.capture, self.description)
+        except cameras.CameraError as exc:
+            raise SystemExit(str(exc)) from exc
 
     def close(self):
         cameras.release(self.capture)
@@ -164,6 +167,69 @@ def draw_text(image, lines):
         cv2.putText(image, lines[index], (15, 35 + 32 * index), cv2.FONT_HERSHEY_SIMPLEX, 0.7, YELLOW, 2)
 
 
+def tag_status(tags):
+    """(visible board tag ids, missing board tag ids) for the tags found in a frame."""
+
+    visible = []
+    missing = []
+    for tag_id in BOARD_TAG_IDS:
+        if tag_id in tags:
+            visible.append(tag_id)
+        else:
+            missing.append(tag_id)
+    return visible, missing
+
+
+def tag_status_lines(tags):
+    """Text naming every visible tag, and a warning naming the missing board tags."""
+
+    names = []
+    for tag_id in sorted(tags):
+        names.append(str(tag_id))
+    if names:
+        lines = ["Tags visible: " + " ".join(names)]
+    else:
+        lines = ["Tags visible: none"]
+    visible, missing = tag_status(tags)
+    if missing:
+        missing_names = []
+        for tag_id in missing:
+            missing_names.append(str(tag_id))
+        lines.append("WARNING: board tag(s) {} not visible".format(" ".join(missing_names)))
+    return lines
+
+
+def overlay_board(image, tags, tracker):
+    """Draw the visible tags, the tag status at the bottom (the warning in red) and, when the
+    tracker has a board fit, the grid. The tracker keeps its last good fit while tags are hidden,
+    so the grid stays. Returns the tracker's status line for the text at the top."""
+
+    draw_tags(image, tags)
+    if tracker is not None and tracker.homography is not None:
+        draw_grid(image, tracker.homography)
+    lines = tag_status_lines(tags)
+    bottom = image.shape[0] - 15
+    for index in range(len(lines)):
+        colour = GREEN
+        if lines[index].startswith("WARNING"):
+            colour = RED
+        position = (15, bottom - 32 * (len(lines) - 1 - index))
+        cv2.putText(image, lines[index], position, cv2.FONT_HERSHEY_SIMPLEX, 0.8, colour, 2)
+    if tracker is None:
+        return ["No board layout yet: run python -m vision.viewer --setup"]
+    return [tracker.status]
+
+
+def load_layout_or_none():
+    """The saved board tag layout, or None (with a message) when --setup has not been run."""
+
+    try:
+        return board_geometry.load_layout()
+    except FileNotFoundError as exc:
+        print(str(exc))
+        return None
+
+
 def run_setup(source):
     """Click the 4 outer grid corners in any order; the tag positions on the sheet are then saved."""
 
@@ -181,6 +247,12 @@ def run_setup(source):
         clicks.append(click)
         print("Corner {} clicked at pixel ({:.0f}, {:.0f})".format(len(clicks), click[0], click[1]))
 
+    # The grid of the previously saved layout, if there is one, is drawn as a guide
+    previous = load_layout_or_none()
+    tracker = None
+    if previous is not None:
+        tracker = BoardTracker(previous)
+
     cv2.namedWindow(window)
     cv2.setMouseCallback(window, on_mouse)
 
@@ -191,15 +263,20 @@ def run_setup(source):
     while True:
         frame = source.read()
         state["scale"] = display_scale(frame)
-        board_tags = board_tags_only(detect_tags(detector, frame))
+        tags = detect_tags(detector, frame)
+        board_tags = board_tags_only(tags)
+        if tracker is not None:
+            tracker.update(frame)
 
         image = frame.copy()
-        draw_tags(image, board_tags)
+        overlay_board(image, tags, tracker)
         for click in clicks:
             cv2.circle(image, (int(click[0]), int(click[1])), 6, RED, -1)
 
         visible = sorted(board_tags.keys())
-        lines = ["Board tags visible: {}".format(visible)]
+        lines = []
+        if tracker is not None and tracker.homography is not None:
+            lines.append("Grid: previously saved layout")
         if len(clicks) < 4:
             lines.append("Click the outer grid corners: {} of 4".format(len(clicks)))
         else:
@@ -268,7 +345,7 @@ def run_tracking(source, wrist_source=None, wrist_tracker=None, *, pickup_pixel=
         print("Effector: TAG_TO_EFFECTOR_MM from the wrist tag (run scripts/teach_points.py to fit it).")
     else:
         print("Effector: fitted position from config/{}.".format(cfg.EFFECTOR_CALIBRATION_FILE))
-    tracker = BoardTracker(board_geometry.load_layout(), effector_calibration)
+    tracker = BoardTracker(load_layout_or_none(), effector_calibration)
     state = {"scale": 1.0, "targets": []}
     wrist_scale = 1.0
 
@@ -338,9 +415,7 @@ def run_tracking(source, wrist_source=None, wrist_tracker=None, *, pickup_pixel=
         tags = tracker.update(frame)
 
         image = frame.copy()
-        draw_tags(image, tags)
-        if tracker.homography is not None:
-            draw_grid(image, tracker.homography)
+        status_lines = overlay_board(image, tags, tracker)
         effector_line = draw_effector(image, tracker, use_wrist=wrist_tracker is not None, height_mm=height_mm)
         click_help = "Click: board position | q: quit"
         if pickup_pixel is not None:
@@ -348,7 +423,7 @@ def run_tracking(source, wrist_source=None, wrist_tracker=None, *, pickup_pixel=
             for u, v in state["targets"]:
                 cv2.circle(image, (round(u), round(v)), 8, GREEN, 2)
             click_help = "Click orange center: pickup XY | q: quit"
-        draw_text(image, [tracker.status, effector_line, click_help])
+        draw_text(image, status_lines + [effector_line, click_help])
 
         show(window, image, state["scale"])
         if cv2.waitKey(30) & 0xFF == ord("q"):

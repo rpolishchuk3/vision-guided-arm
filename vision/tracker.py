@@ -44,6 +44,10 @@ class BoardTracker:
         self.gripper_tag = tags.get(cfg.GRIPPER_TAG_ID)
 
         board_tags = board_tags_only(tags)
+        if self.layout is None:
+            # Without the saved tag layout the board cannot be fitted, but the tags still show
+            self.status = "No board layout yet: run python -m vision.viewer --setup"
+            return tags
         result = board_geometry.compute_homography(board_tags, self.layout)
 
         if result is None:
