@@ -27,7 +27,13 @@ class WristServo(ttk.LabelFrame):
             entry.insert(0, default)
             entry.pack(side='left', padx=(4, 8))
             self.fields.append(entry)
-        for label, action in (('Teach', self.teach), ('Reset', self.reset), ('Align XY', self.start)):
+        for label, action in (
+            ('Teach', self.teach),
+            ('Jog +X', lambda: self.jog(4.0, 0.0)),
+            ('Jog +Y', lambda: self.jog(0.0, 4.0)),
+            ('Reset', self.reset),
+            ('Align XY', self.start),
+        ):
             ttk.Button(row, text=label, command=action).pack(side='left', padx=3)
         ttk.Label(self, textvariable=self.message, wraplength=740).pack(anchor='w')
 
@@ -96,6 +102,44 @@ class WristServo(ttk.LabelFrame):
                 or abs(pose.roll_deg - reference.roll_deg) > 1.0):
             raise ValueError('Use the taught hover Z, pitch and roll.')
 
+    def jog(self, dx, dy):
+        if self.remaining:
+            return
+        if not self.samples or self.mapping is not None:
+            self.message.set('Use the jog buttons between Teach readings.')
+            return
+        if not self.app.sync_supported:
+            self.message.set('Jog requires an ESP32 bridge with synchronized motion support.')
+            return
+        try:
+            start, model, pose = self.pose()
+            self.check_hover(pose)
+            reference = self.samples[0][0]
+            x, y = pose.tcp[:2]
+            self.move_xy(start, model, x + dx, y + dy, reference)
+            self.message.set('Wait for the arm to stop, then click Teach.')
+        except ValueError as exc:
+            self.message.set(str(exc))
+
+    def move_xy(self, start, model, x, y, reference):
+        if math.dist((x, y), reference.tcp[:2]) > 15:
+            raise ValueError('Move would leave the taught area.')
+        candidates = model.inverse_kinematics(
+            x, y, reference.tcp[2], reference.pitch_deg, reference.roll_deg,
+            current=model.pwm_to_angles(start))
+        for candidate in candidates:
+            if candidate.pwm == start:
+                continue
+            try:
+                model.validate_path(start, candidate.pwm)
+            except ValueError:
+                continue
+            self.app.move_cartesian(start, candidate.pwm)
+            if not self.app.syncing:
+                raise ValueError('Controller did not accept the move.')
+            return candidate.pwm
+        raise ValueError('No valid move at the current pose and servo resolution.')
+
     def teach(self):
         if self.remaining:
             return
@@ -126,8 +170,8 @@ class WristServo(ttk.LabelFrame):
             self.samples = samples
             self.taught_settings = settings
             self.message.set((
-                'First position taught. Jog a few mm in X and teach again.',
-                'Second position taught. Jog a few mm in Y and teach again.',
+                'First position taught. Click Jog +X, wait, then click Teach.',
+                'Second position taught. Click Jog +Y, wait, then click Teach.',
                 'Calibration ready. Place one orange target in view and click Align XY.',
             )[len(samples) - 1])
         except (ImportError, ValueError) as exc:
@@ -169,26 +213,9 @@ class WristServo(ttk.LabelFrame):
             delta = 0.5 * ((pickup[0] - center[0], pickup[1] - center[1]) @ self.mapping)
             delta *= min(1.0, 2.0 / math.hypot(*delta))
             x, y = pose.tcp[:2] + delta
-            if math.dist((x, y), reference.tcp[:2]) > 15:
-                raise ValueError('Correction would leave the taught area.')
-            candidates = model.inverse_kinematics(
-                x, y, reference.tcp[2], reference.pitch_deg, reference.roll_deg,
-                current=model.pwm_to_angles(start))
-            for candidate in candidates:
-                if candidate.pwm == start:
-                    continue
-                try:
-                    model.validate_path(start, candidate.pwm)
-                except ValueError:
-                    continue
-                self.app.move_cartesian(start, candidate.pwm)
-                if not self.app.syncing:
-                    raise ValueError('Controller did not accept the move.')
-                self.expected = candidate.pwm
-                self.remaining -= 1
-                self.message.set(f'Aligning, {error:.1f} px from pickup point.')
-                return
-            raise ValueError('No valid correction at the current servo resolution.')
+            self.expected = self.move_xy(start, model, x, y, reference)
+            self.remaining -= 1
+            self.message.set(f'Aligning, {error:.1f} px from pickup point.')
         except (ImportError, ValueError) as exc:
             self.stop(str(exc))
 

@@ -276,7 +276,7 @@ The preview shows the detected orange center and its pixel offset from the cross
 **Servo the arm to the orange center.** Close the setup preview to free the camera, then launch `python -m gui.robot_control`. In **Wrist alignment**, enter the same camera index and the recorded **Pickup U** and **Pickup V**.
 
 1. With one stationary orange target visible at pickup hover, click **Teach**. Wait for the arm to settle fully before each teach.
-2. Use Cartesian control to jog X by a few millimeters and click **Teach** again. From there, jog Y by a few millimeters and click **Teach** a third time. Keep Z, pitch, and roll fixed and leave the piece in place through all three samples.
+2. Click **Jog +X**, wait for the arm to settle, and click **Teach** again. Then click **Jog +Y**, wait, and click **Teach** a third time. The buttons move 4 mm at the taught Z, pitch, and roll. Leave the piece in place through all three samples.
 3. At the taught hover Z and orientation, bring the arm within 15 mm of the first taught position with one orange target visible. Click **Align XY**. The arm makes corrections of up to 2 mm per step, checks the camera again after each move, and stops within 3 pixels or when it reaches the step limit. **Hold / cancel motion** stops the sequence. Lower to the known grasp Z using Cartesian control after alignment.
 
 Use this mode for X and O pieces with orange pickup cylinders. The overhead camera uses the board tags for workspace coordinates and marks orange candidates. Click a marked center to print its approximate arm X/Y. The wrist camera reports the difference between the nearest orange center and the pickup crosshair in camera pixels. Grasp Z is a configured height above the board.
