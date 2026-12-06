@@ -76,6 +76,12 @@ GRIPPER_TAG_MM = 18.0
 # the jaws that the arm positions), along the gripper with the jaws closed on a piece. Tag top
 # 171 mm above the table, middle of the jaw pad contact 12 mm above it.
 TAG_TO_EFFECTOR_MM = 159.0
+# Grip-point coordinates in tag 4's frame. X is right, Y is up on the printed tag,
+# and Z comes out of the printed face. Verify this offset if the tag mount changes.
+TAG_GRIP_OFFSET_MM = (0.0, 0.0, -TAG_TO_EFFECTOR_MM)
+GRIPPER_TAG_MAX_REPROJECTION_PX = 1.25
+GRIPPER_TAG_AMBIGUITY_PX = 0.15
+GRIPPER_TAG_AMBIGUITY_MM = 8.0
 
 # Board placement in the arm frame of robot/kinematics.py (x forward, y left, mm):
 # centre of the middle cell, and the directions of the board axes.
@@ -91,14 +97,13 @@ MAX_REPROJECTION_PX = 4.0       # reject a board fit whose tag corners land furt
 BOARD_MOVED_PX = 10.0           # report a board move when its centre shifts more than this
 
 # Overhead approach at a verified hover. Measure again after every correction.
-APPROACH_HANDOFF_MM = 5.0
-# The gripper can cover a selected piece before reaching the normal handoff.
-APPROACH_OCCLUDED_HANDOFF_MM = 12.0
-APPROACH_WRIST_AGREEMENT_MM = 8.0
+# Below this overhead error, a rough position estimate cannot guide a useful move.
+APPROACH_MIN_ERROR_MM = 1.0
 APPROACH_STEP_MM = 4.0
 APPROACH_GAIN = 0.6
 APPROACH_MAX_MOVES = 15
 APPROACH_RANGE_MM = 60.0
 APPROACH_TARGET_DRIFT_MM = 5.0
 APPROACH_HEIGHT_TOLERANCE_MM = 15.0
-APPROACH_DOWN_TOLERANCE_DEG = 1.0
+# Limit the physical tilt estimated from tag 4 during overhead tracking.
+APPROACH_MAX_TAG_TILT_DEG = 25.0

@@ -14,9 +14,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from config import vision_config as cfg
 from vision import board as board_geometry
-from vision.camera import locate_effector, point_below
+from vision.camera import CameraModel, locate_effector, locate_effector_from_tag_pose, point_below
 from vision.markers import board_tags_only, create_detector, detect_tags
-from vision.overhead_pickup import ApproachObservation, approach_correction, observe_approach
+from vision.overhead_pickup import ApproachObservation, approach_correction, observe_approach, observe_overhead_piece
 from vision.pickup import (coarse_orange_centers, colored_pieces, orange_centers, orange_mask, orange_rims,
                            stable_orange_center, stable_wrist_target)
 from vision.rim_depth import RimDepthCheck
@@ -80,7 +80,7 @@ class Scene:
         return [[center_x - half, center_y - half, z], [center_x + half, center_y - half, z],
                 [center_x + half, center_y + half, z], [center_x - half, center_y + half, z]]
 
-    def render(self, gripper=None, hidden_tags=()):
+    def render(self, gripper=None, hidden_tags=(), gripper_tilt_deg=0):
         """gripper: (x, y, tag height above the paper) in mm, or None."""
 
         image = np.full((HEIGHT, WIDTH), 110, np.uint8)
@@ -95,8 +95,11 @@ class Scene:
 
         if gripper is not None:
             x, y, tag_height = gripper
-            self.paste(image, self.tag_image(cfg.GRIPPER_TAG_ID),
-                       self.square(x, y, -tag_height, cfg.GRIPPER_TAG_MM))
+            corners = self.square(x, y, -tag_height, cfg.GRIPPER_TAG_MM)
+            angle = math.radians(gripper_tilt_deg)
+            tilted = [[x + (px - x) * math.cos(angle), py, pz - (px - x) * math.sin(angle)]
+                      for px, py, pz in corners]
+            self.paste(image, self.tag_image(cfg.GRIPPER_TAG_ID), tilted)
 
         return cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
 
@@ -291,28 +294,56 @@ class VisionTests(unittest.TestCase):
             cv2.circle(frame, (u, v), 22, color, -1)
             cv2.circle(frame, (u, v), 9, (0, 140, 255), -1)
         tracker = BoardTracker(self.layout)
-        seen = observe_approach(frame, tracker, "X", (1, 1))
+        camera, xy = observe_overhead_piece(frame, tracker, "X", (1, 1))
+        seen = observe_approach(camera, xy, tracker.gripper_tag)
         self.assertLess(distance(seen.piece_xy, board_geometry.board_to_arm(85, 85)), 3)
         self.assertLess(distance(seen.grip_xy, board_geometry.board_to_arm(45, 95)), 4)
         self.assertAlmostEqual(math.hypot(*approach_correction(seen, 60.0)), cfg.APPROACH_STEP_MM)
         with self.assertRaisesRegex(ValueError, "fresh board pose"):
-            observe_approach(np.full_like(frame, 255), tracker, "X", (1, 1))
+            observe_overhead_piece(np.full_like(frame, 255), tracker, "X", (1, 1))
 
-    def test_overhead_hands_off_only_with_enough_clearance_and_a_stationary_target(self):
-        close = ApproachObservation((150, 5), (150, 2), 55)
+    def test_overhead_corrections_require_clearance_and_a_stationary_target(self):
+        close = ApproachObservation((150, 5), (150, 4.5), 55)
         self.assertIsNone(approach_correction(close, 55))
         with self.assertRaisesRegex(ValueError, "safe hover"):
             approach_correction(ApproachObservation((150, 5), (150, 2), 20), 80)
         with self.assertRaisesRegex(ValueError, "target moved"):
             approach_correction(close, 55, (180, 5))
 
-    def test_occluded_target_needs_prior_detection_and_nearby_gripper(self):
+    def test_overhead_measures_tilted_grip_point_from_the_tag_pose(self):
+        tag_x, tag_y, tag_height, tilt = 55.0, 85.0, 215.0, 18.0
+        frame = self.scene.render(gripper=(tag_x, tag_y, tag_height), gripper_tilt_deg=tilt)
+        tracker = self.tracker_for(frame)
+        rotated = tracker.effector(use_tag_pose=True)
+        legacy = tracker.effector()
+        expected_x = tag_x + cfg.TAG_TO_EFFECTOR_MM * math.sin(math.radians(tilt))
+        expected_z = tag_height - cfg.TAG_TO_EFFECTOR_MM * math.cos(math.radians(tilt))
+        self.assertAlmostEqual(rotated.board_x, expected_x, delta=6)
+        self.assertAlmostEqual(rotated.board_y, tag_y, delta=6)
+        self.assertAlmostEqual(rotated.height_mm, expected_z, delta=8)
+        self.assertAlmostEqual(rotated.tilt_deg, tilt, delta=3)
+        self.assertGreater(abs(legacy.board_x - expected_x), 30)
+
+    def test_overhead_rejects_excessive_measured_tilt(self):
+        with self.assertRaisesRegex(ValueError, "Tag 4 shows 30.0"):
+            approach_correction(ApproachObservation((150, 5), (150, 2), 55, 30), 55)
+
+    def test_two_equally_plausible_tag_poses_are_rejected_when_grip_points_differ(self):
+        camera = CameraModel(self.scene.matrix, np.eye(3), np.zeros((3, 1)),
+                             np.array([[0.], [0.], [-400.]]))
+        rotations = (np.array([[0.], [math.pi - 0.12], [0.]]), np.array([[0.], [math.pi + 0.12], [0.]]))
+        translations = (np.array([[0.], [0.], [220.]]),) * 2
+        errors = np.array([[0.05], [0.06]])
+        with patch("vision.camera.cv2.solvePnPGeneric", return_value=(2, rotations, translations, errors)):
+            with self.assertRaisesRegex(ValueError, "orientation is ambiguous"):
+                locate_effector_from_tag_pose(camera, np.zeros((4, 2)))
+
+    def test_occluded_target_cannot_drive_an_overhead_move(self):
         occluded = ApproachObservation(None, (150, 2), 55)
         with self.assertRaisesRegex(ValueError, "use Align XY"):
             approach_correction(occluded, 55)
-        with self.assertRaisesRegex(ValueError, "before the gripper was close enough"):
+        with self.assertRaisesRegex(ValueError, "wrist has no stable orange target"):
             approach_correction(occluded, 55, (150, 25))
-        self.assertIsNone(approach_correction(occluded, 55, (150, 12)))
         with self.assertRaisesRegex(ValueError, "safe hover"):
             approach_correction(ApproachObservation(None, (150, 2), 20), 55, (150, 12))
 

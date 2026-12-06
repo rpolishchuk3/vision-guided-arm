@@ -10,7 +10,7 @@ import numpy as np
 from gui.wrist_servo import OverheadRun, WristServo
 from config.vision_config import PICKUP_SAMPLE_FRAMES
 from vision.overhead_pickup import ApproachObservation
-from vision.pickup import WristTarget
+from vision.pickup import OrangeTargetUnavailable, WristTarget
 from vision.wrist_profile import HoverPose, WristAlignment, WristProfile, load_wrist_profile, save_wrist_profile
 
 
@@ -25,45 +25,68 @@ class WristServoTests(unittest.TestCase):
         self.assertIn('Roll now -88.00°, taught -90.90°', str(error.exception))
         self.assertNotIn('Pitch', str(error.exception))
 
-    def test_overhead_closes_its_capture_before_starting_wrist_alignment(self):
+    def test_handoff_uses_wrist_target_without_requiring_a_tag_estimate(self):
         servo = object.__new__(WristServo)
         hover = HoverPose((150.0, 0.0, 55.0), -90.0, 0.0)
-        servo.approach = OverheadRun(Mock(), "O", (1, 1), hover)
+        overhead = Mock()
+        servo.approach = OverheadRun(Mock(), "O", (1, 1), hover, overhead)
         servo.reference = hover
         servo.expected = None
         servo.pose = Mock(return_value=((1500,) * 5, Mock(), hover))
-        servo.capture = Mock()
-        opened = servo.capture
-        servo.step = Mock(side_effect=lambda: self.assertIsNone(servo.capture))
-        observation = ApproachObservation((150.0, 0.0), (150.0, 2.0), 55.0)
-        with patch("vision.overhead_pickup.observe_approach", return_value=observation):
-            servo.approach_step()
-
-        opened.close.assert_called_once()
-        self.assertIsNone(servo.approach)
-        servo.step.assert_called_once()
-
-    def test_occluded_handoff_checks_wrist_position_before_a_move(self):
-        servo = object.__new__(WristServo)
-        hover = HoverPose((150.0, 0.0, 55.0), -90.0, 0.0)
-        servo.approach = OverheadRun(Mock(), "X", (1, 1), hover, (150.0, 10.0))
-        servo.reference = hover
-        servo.expected = None
-        servo.pose = Mock(return_value=((1500,) * 5, Mock(), hover))
-        servo.capture = Mock()
+        wrist_capture = Mock()
+        servo.capture = wrist_capture
         servo.settings = Mock(return_value=(1, (100, 100), 20.0))
         servo.taught_settings = servo.settings()
-        servo.mapping = np.diag([-0.5, -0.5])
-        servo.observe = Mock(return_value=WristTarget((120.0, 100.0), True))
-        servo.move_xy = Mock()
-        servo.message = Mock()
-        observation = ApproachObservation(None, (150.0, 0.0), 55.0)
-
-        with patch("vision.overhead_pickup.observe_approach", return_value=observation):
+        wrist_target = WristTarget((102, 100), True)
+        servo.observe = Mock(return_value=wrist_target)
+        servo.step = Mock()
+        with patch("vision.overhead_pickup.observe_overhead_piece", return_value=(Mock(), (185.0, 0.0))), patch(
+            "vision.overhead_pickup.observe_approach"
+        ) as estimate:
             servo.approach_step()
 
-        servo.move_xy.assert_not_called()
-        servo.message.set.assert_called_once_with("The wrist target does not match the last overhead location.")
+        estimate.assert_not_called()
+        overhead.close.assert_called_once()
+        wrist_capture.close.assert_not_called()
+        self.assertIsNone(servo.approach)
+        servo.step.assert_called_once_with(first_target=wrist_target)
+
+    def test_overhead_guides_xy_until_wrist_has_a_target(self):
+        servo = object.__new__(WristServo)
+        hover = HoverPose((150.0, 0.0, 55.0), -90.0, 0.0)
+        overhead = Mock()
+        servo.approach = OverheadRun(Mock(), "X", (1, 1), hover, overhead, (150.0, 10.0))
+        servo.reference = hover
+        servo.expected = None
+        servo.remaining = 10
+        servo.pose = Mock(return_value=((1500,) * 5, Mock(), hover))
+        servo.settings = Mock(return_value=(1, (100, 100), 20.0))
+        servo.taught_settings = servo.settings()
+        servo.observe = Mock(side_effect=OrangeTargetUnavailable('Waiting for the rim'))
+        servo.move_xy = Mock()
+        servo.message = Mock()
+        servo.step = Mock()
+        observation = ApproachObservation((150.0, 10.0), (150.0, 0.0), 55.0)
+
+        with patch("vision.overhead_pickup.observe_overhead_piece", return_value=(Mock(), observation.piece_xy)), patch(
+            "vision.overhead_pickup.observe_approach", return_value=observation
+        ):
+            servo.approach_step()
+
+        servo.move_xy.assert_called_once()
+        servo.step.assert_not_called()
+        overhead.close.assert_not_called()
+        self.assertIn('Overhead approach', servo.message.set.call_args.args[0])
+
+        wrist_target = WristTarget((120, 100), False)
+        servo.observe.side_effect = None
+        servo.observe.return_value = wrist_target
+        servo.pose.return_value = (servo.expected, Mock(), hover)
+        overhead.read.reset_mock()
+        servo.approach_step()
+        overhead.read.assert_not_called()
+        overhead.close.assert_called_once()
+        servo.step.assert_called_once_with(first_target=wrist_target)
 
     def test_third_teach_saves_profile_for_next_launch(self):
         servo = object.__new__(WristServo)
@@ -190,6 +213,7 @@ class WristServoTests(unittest.TestCase):
         servo.expected = None
         servo.remaining = 9
         servo.capture = None
+        servo.approach = None
         servo.message = Mock()
         servo.app = Mock(syncing=True)
 

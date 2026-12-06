@@ -22,6 +22,10 @@ class WristTarget:
     has_rim: bool
 
 
+class OrangeTargetUnavailable(ValueError):
+    """The wrist could not measure a stable orange center."""
+
+
 def orange_mask(hsv):
     """Select vivid orange and faded colors close to the wrist handle's hue."""
     vivid_low = (*cfg.PICKUP_HSV_LOW[:2], cfg.PICKUP_WRIST_MIN_VALUE)
@@ -61,10 +65,12 @@ def stable_orange_center(samples):
         raise ValueError(f'{largest_count} orange candidates detected. Keep one full cylinder in view.')
     centers = [sample[0] for sample in samples if sample]
     if len(centers) < cfg.PICKUP_MIN_STABLE_FRAMES:
-        raise ValueError(f'Orange center seen in {len(centers)}/{len(samples)} frames. Check focus, lighting, and radius.')
+        raise OrangeTargetUnavailable(
+            f'Orange center seen in {len(centers)}/{len(samples)} frames. Check focus, lighting, and radius.'
+        )
     center = tuple(median(axis) for axis in zip(*centers))
     if any(math.dist(point, center) > cfg.PICKUP_CENTER_JITTER_PX for point in centers):
-        raise ValueError('Orange center is shifting between frames. Wait for the arm to settle and check the rim.')
+        raise OrangeTargetUnavailable('Orange center is shifting between frames. Wait for the arm to settle and check the rim.')
     return center
 
 

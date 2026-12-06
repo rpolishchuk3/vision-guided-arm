@@ -5,6 +5,7 @@ length is scaled until the camera height matches CAMERA_HEIGHT_MM, so no checker
 """
 
 from dataclasses import dataclass
+import math
 
 import cv2
 import numpy as np
@@ -34,6 +35,7 @@ class Effector:
     board_y: float
     height_mm: float            # middle of the effector above the paper
     pixel: tuple                # where the middle of the effector appears in the image
+    tilt_deg: float | None = None
 
 
 def estimate_camera(board_tags, layout, frame_width, frame_height):
@@ -103,23 +105,61 @@ def point_below(camera, u, v, height_mm):
     return float(x), float(y)
 
 
-def gripper_tag_position(camera, tag_corners):
-    """3D centre of the gripper tag in board mm, from its known size (GRIPPER_TAG_MM)."""
-
+def gripper_tag_points():
     # Tag corners in the tag's own frame, in the order ArUco reports them
     half = cfg.GRIPPER_TAG_MM / 2.0
-    tag_points = np.array([[-half, half, 0.0],
-                           [half, half, 0.0],
-                           [half, -half, 0.0],
-                           [-half, -half, 0.0]])
+    return np.array([[-half, half, 0.0], [half, half, 0.0], [half, -half, 0.0], [-half, -half, 0.0]])
 
+
+def gripper_tag_position(camera, tag_corners):
+    """3D centre of the gripper tag in board mm, from its known size (GRIPPER_TAG_MM)."""
     ok, rotation_vector, tag_center_camera = cv2.solvePnP(
-        tag_points, tag_corners.astype(np.float64), camera.matrix, None, flags=cv2.SOLVEPNP_IPPE_SQUARE)
+        gripper_tag_points(), tag_corners.astype(np.float64), camera.matrix, None, flags=cv2.SOLVEPNP_IPPE_SQUARE)
     if not ok:
         return None
 
     # Camera axes -> board axes: R^T * (p - t)
     return camera.rotation.T @ (tag_center_camera - camera.translation)
+
+
+def locate_effector_from_tag_pose(camera, tag_corners):
+    """Rotate the measured tag-to-grip offset by the observed tag orientation."""
+    count, rotations, translations, errors = cv2.solvePnPGeneric(
+        gripper_tag_points(), np.asarray(tag_corners, dtype=np.float64), camera.matrix, None,
+        flags=cv2.SOLVEPNP_IPPE_SQUARE)
+    if not count:
+        raise ValueError("Could not resolve tag 4's pose.")
+
+    candidates = []
+    offset = np.asarray(cfg.TAG_GRIP_OFFSET_MM, dtype=np.float64)
+    for rotation_vector, translation, error in zip(rotations, translations, errors.ravel()):
+        tag_rotation = cv2.Rodrigues(rotation_vector)[0]
+        tag_center = translation.ravel()
+        normal = tag_rotation[:, 2]
+        if not math.isfinite(error) or error > cfg.GRIPPER_TAG_MAX_REPROJECTION_PX:
+            continue
+        if tag_center[2] <= 0 or np.dot(normal, tag_center) >= 0:
+            continue
+        board_normal = camera.rotation.T @ normal
+        tilt = math.degrees(math.acos(float(np.clip(camera.up_sign * board_normal[2], -1, 1))))
+        grip_camera = tag_center + tag_rotation @ offset
+        grip_board = camera.rotation.T @ (grip_camera - camera.translation.ravel())
+        if grip_camera[2] <= 0 or not np.isfinite(grip_board).all() or not math.isfinite(tilt):
+            continue
+        candidates.append((float(error), grip_board, tilt))
+    if not candidates:
+        raise ValueError("Tag 4 pose is unreliable. Keep the whole tag sharp and visible.")
+
+    candidates.sort(key=lambda candidate: candidate[0])
+    best_error, grip_board, tilt = candidates[0]
+    for error, alternate, _ in candidates[1:]:
+        if (error - best_error <= cfg.GRIPPER_TAG_AMBIGUITY_PX
+                and math.dist(grip_board, alternate) > cfg.GRIPPER_TAG_AMBIGUITY_MM):
+            raise ValueError("Tag 4 orientation is ambiguous. Check the camera angle and tag size in the image.")
+
+    x, y, z = map(float, grip_board)
+    height = camera.up_sign * z
+    return Effector(x, y, height, project_board_point(camera, x, y, height), tilt)
 
 
 def locate_effector(camera, tag_corners):

@@ -6,7 +6,7 @@ from math import dist, isfinite
 from config import vision_config as cfg
 from config.motion_config import HANDLE_TOP_MM, TRANSIT_MIN_Z_MM
 from vision import board
-from vision.camera import locate_effector, point_below
+from vision.camera import locate_effector_from_tag_pose, point_below
 from vision.pickup import colored_pieces
 
 
@@ -15,18 +15,16 @@ class ApproachObservation:
     piece_xy: tuple[float, float] | None
     grip_xy: tuple[float, float]
     grip_height_mm: float
+    grip_tilt_deg: float = 0.0
 
 
-def observe_approach(frame, tracker, kind, cell):
+def observe_overhead_piece(frame, tracker, kind, cell):
     tracker.update(frame)
     if not tracker.current_board:
         raise ValueError("Show the overhead board tags for a fresh board pose.")
     camera = tracker.camera()
-    if camera is None or tracker.gripper_tag is None:
-        raise ValueError("Show gripper tag 4 and the board tags in the overhead camera.")
-    grip = locate_effector(camera, tracker.gripper_tag)
-    if grip is None or not all(isfinite(v) for v in (grip.board_x, grip.board_y, grip.height_mm)):
-        raise ValueError("Could not measure the gripper from tag 4.")
+    if camera is None:
+        raise ValueError("Show the board tags in the overhead camera.")
     matches = []
     for piece in colored_pieces(frame):
         if piece.kind != kind:
@@ -38,12 +36,23 @@ def observe_approach(frame, tracker, kind, cell):
             matches.append(board.board_to_arm(*xy))
     if len(matches) > 1:
         raise ValueError(f"Found {len(matches)} matching {kind} pieces. Select a cell or isolate one piece.")
-    target = matches[0] if matches else None
-    return ApproachObservation(target, board.board_to_arm(grip.board_x, grip.board_y), grip.height_mm)
+    return camera, matches[0] if matches else None
+
+
+def observe_approach(camera, piece_xy, gripper_tag):
+    if gripper_tag is None:
+        raise ValueError("Show gripper tag 4 to continue the overhead approach.")
+    grip = locate_effector_from_tag_pose(camera, gripper_tag)
+    return ApproachObservation(piece_xy, board.board_to_arm(grip.board_x, grip.board_y), grip.height_mm, grip.tilt_deg)
 
 
 def approach_correction(observation, commanded_z, initial_target=None):
-    """Return a bounded XY correction in arm mm, or None at the handoff point."""
+    """Return a bounded XY correction, or None when the estimate cannot guide a useful move."""
+    if observation.grip_tilt_deg > cfg.APPROACH_MAX_TAG_TILT_DEG:
+        raise ValueError(
+            f"Tag 4 shows {observation.grip_tilt_deg:.1f}° from vertical. "
+            f"Overhead approach allows up to {cfg.APPROACH_MAX_TAG_TILT_DEG:g}°."
+        )
     if (min(observation.grip_height_mm, commanded_z) < TRANSIT_MIN_Z_MM
             or abs(observation.grip_height_mm - commanded_z) > cfg.APPROACH_HEIGHT_TOLERANCE_MM):
         raise ValueError(
@@ -53,13 +62,11 @@ def approach_correction(observation, commanded_z, initial_target=None):
     if observation.piece_xy is None:
         if initial_target is None:
             raise ValueError("The overhead camera cannot see the selected piece. If it is already under the jaws, use Align XY.")
-        if dist(initial_target, observation.grip_xy) > cfg.APPROACH_OCCLUDED_HANDOFF_MM:
-            raise ValueError("The overhead camera lost the piece before the gripper was close enough to hand off.")
-        return None
+        raise ValueError("The overhead camera lost the piece and the wrist has no stable orange target.")
     if initial_target is not None and dist(observation.piece_xy, initial_target) > cfg.APPROACH_TARGET_DRIFT_MM:
         raise ValueError("The overhead target moved during the approach.")
     error = dist(observation.piece_xy, observation.grip_xy)
-    if error <= cfg.APPROACH_HANDOFF_MM:
+    if error <= cfg.APPROACH_MIN_ERROR_MM:
         return None
     gain = min(cfg.APPROACH_GAIN, cfg.APPROACH_STEP_MM / error)
     return tuple((target - current) * gain for target, current in zip(observation.piece_xy, observation.grip_xy))

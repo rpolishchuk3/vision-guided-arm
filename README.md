@@ -295,11 +295,17 @@ After the third successful **Teach**, Robot Arm Control saves the hover pose, al
 
 ### Two-camera approach and handoff
 
-Once the arm's commanded hover pose has been checked on the physical rig, start at the taught hover height with the jaws pointing straight down. Close the camera preview windows so Robot Arm Control can open both cameras.
+The overhead loop estimates tag 4's position and orientation from its four corners and rotates the fixed tag-to-grip offset to find the jaws. The current offset assumes the grip point is 159 mm inwards from the printed tag face. Verify the mount and offset in `config/vision_config.py`. Before powered testing, check the reported jaw position and tilt against a stationary pose in the overhead viewer.
+
+```bash
+python3 -m vision.viewer --camera 0 --pieces --tag-pose
+```
+
+After verifying physical clearance, start at the same hover Z, pitch, and roll used during wrist Teach. Before sending an overhead move, the GUI checks the estimated height and accepts up to 25 degrees of measured tag tilt. Close the previews before starting the robot GUI's two-camera approach.
 
 1. Under **Wrist alignment**, enter the FireWire camera index and select **X** or **O**. If several pieces of the selected type are visible, enter the target's zero-based **Cell r,c**, such as `1,1` for the center.
-2. Start with the gripper slightly to one side so the overhead view can see the selected piece. Click **Approach and align**. Each overhead correction uses fresh board and gripper tags and holds the taught hover height and orientation. If the piece is already under the gripper, use **Align XY** directly.
-3. The GUI switches to **Align XY** within 5 mm of the piece. If the gripper hides an already detected piece within 12 mm, the GUI can switch early after checking that the wrist detection agrees with the last overhead location. Keep the pickup area within 15 mm of the wrist Teach position. **Hold / cancel motion** stops either stage.
+2. Start with the gripper slightly to one side so the overhead view can see the selected piece. Click **Approach and align** with only the intended orange target in the pickup area. Each overhead correction holds the taught hover height and orientation. If the piece is already under the gripper, use **Align XY** directly.
+3. Once the overhead camera has identified the selected piece, the GUI checks the wrist camera at each settled pose. One stable wrist target triggers **Align XY**, even if the gripper now hides the piece from above. The orange feature is shared by X and O, so the wrist camera cannot distinguish their identities. Keep the pickup area within 15 mm of the wrist Teach position. **Hold / cancel motion** stops either stage.
 4. Once aligned, use the wrist Z check if desired, then use Cartesian Control for descent and S6 to grasp. The approach and handoff complete at hover.
 
 Use this mode for X and O pieces with orange pickup cylinders. The overhead camera uses the board tags for workspace coordinates and marks orange candidates. Click a marked center to print its approximate arm X/Y. The wrist camera reports the difference between the nearest orange center and the pickup crosshair in camera pixels. Grasp Z is a configured height above the board.

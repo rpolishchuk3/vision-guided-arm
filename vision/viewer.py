@@ -124,7 +124,7 @@ def draw_grid(image, homography):
                         cv2.FONT_HERSHEY_SIMPLEX, 0.7, RED, 2)
 
 
-def draw_effector(image, tracker, *, use_wrist=False, height_mm=None):
+def draw_effector(image, tracker, *, use_wrist=False, height_mm=None, use_tag_pose=False):
     """Purple cross on the middle of the effector, and a status line about it."""
 
     if tracker.gripper_tag is None:
@@ -133,7 +133,10 @@ def draw_effector(image, tracker, *, use_wrist=False, height_mm=None):
     if use_wrist and height_mm is None:
         return "Effector pose unavailable - wrist Z missing"
 
-    effector = tracker.effector(height_mm=height_mm)
+    try:
+        effector = tracker.effector(height_mm=height_mm, use_tag_pose=use_tag_pose)
+    except (ValueError, cv2.error) as exc:
+        return str(exc)
     if effector is None:
         return "Overhead XY unavailable"
 
@@ -144,6 +147,8 @@ def draw_effector(image, tracker, *, use_wrist=False, height_mm=None):
     arm_x, arm_y = board_geometry.board_to_arm(effector.board_x, effector.board_y)
     position = "board ({:.0f}, {:.0f}) mm, arm ({:.0f}, {:.0f}) mm, {:.0f} mm above paper".format(
         effector.board_x, effector.board_y, arm_x, arm_y, effector.height_mm)
+    if effector.tilt_deg is not None:
+        position += ", tilt {:.1f} deg".format(effector.tilt_deg)
 
     cell = board_geometry.cell_at_board(effector.board_x, effector.board_y)
     if cell is None:
@@ -261,7 +266,7 @@ def draw_pickup_alignment(frame, pickup_pixel, grasp_z_mm, radius_px=None, *, ov
 
 
 def run_tracking(source, wrist_source=None, wrist_tracker=None, *, pickup_pixel=None,
-                 grasp_z_mm=None, piece_top_mm=None, identify_pieces=False):
+                 grasp_z_mm=None, piece_top_mm=None, identify_pieces=False, use_tag_pose=False):
     """Track the board live. Click a point on the paper to print its board and arm position."""
 
     window = "Board tracking"
@@ -342,7 +347,8 @@ def run_tracking(source, wrist_source=None, wrist_tracker=None, *, pickup_pixel=
         draw_tags(image, tags)
         if tracker.homography is not None:
             draw_grid(image, tracker.homography)
-        effector_line = draw_effector(image, tracker, use_wrist=wrist_tracker is not None, height_mm=height_mm)
+        effector_line = draw_effector(image, tracker, use_wrist=wrist_tracker is not None, height_mm=height_mm,
+                                     use_tag_pose=use_tag_pose)
         click_help = "Click: board position | q: quit"
         if identify_pieces:
             state["targets"] = colored_pieces(frame)
@@ -368,6 +374,7 @@ def main():
     parser.add_argument("--camera", type=int, default=cfg.CAMERA_INDEX, help="OpenCV camera index")
     parser.add_argument("--image", help="use a still image instead of the camera")
     parser.add_argument("--pieces", action="store_true", help="label red X and blue O targets in the overhead view")
+    parser.add_argument("--tag-pose", action="store_true", help="show the jaw position and tilt from tag 4's corners")
     parser.add_argument("--wrist-camera", type=int, default=cfg.WRIST_CAMERA_INDEX,
                         help="OpenCV index for the wrist camera")
     parser.add_argument("--wrist-calibration", type=Path, help="enable dual-camera tracking with this .npz file")
@@ -377,6 +384,9 @@ def main():
     parser.add_argument("--grasp-z-mm", type=float, help="configured jaw contact height above the board")
     parser.add_argument("--piece-top-mm", type=float, help="orange cylinder top height above the board")
     args = parser.parse_args()
+
+    if args.tag_pose and (args.setup or args.wrist_calibration is not None):
+        parser.error("--tag-pose requires overhead tracking without marker-based wrist Z")
 
     if args.pickup_pixel is not None:
         if args.wrist_calibration is not None:
@@ -426,7 +436,7 @@ def main():
                 wrist_source = FrameSource(args.wrist_camera)
             run_tracking(source, wrist_source, wrist_tracker, pickup_pixel=args.pickup_pixel,
                          grasp_z_mm=args.grasp_z_mm, piece_top_mm=args.piece_top_mm,
-                         identify_pieces=args.pieces)
+                         identify_pieces=args.pieces, use_tag_pose=args.tag_pose)
     except ValueError as error:
         if wrist_source is None:
             raise
