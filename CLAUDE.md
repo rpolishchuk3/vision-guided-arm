@@ -12,16 +12,18 @@ Team: Vlad, Ruslan, Robert. Time is short: a working demo comes first, polish se
 ## Hardware
 
 `esp32/servo_config.py` is the source of truth. The README is partly outdated (it still describes
-a gripper camera, MG996 servos everywhere and a C++ firmware, none of which is current).
+MG996 servos everywhere and a C++ firmware, neither of which is current).
 
 - diymore ROT3U aluminium arm. Base and shoulder are MS24 servos. Elbow, wrist pitch, wrist roll
   and gripper are MG996R. Motor IDs 1 to 6 are on PCA9685 channels 0, 2, 4, 6, 8, 10.
 - ESP32-S3 mini running MicroPython (`esp32/serial_bridge.py`), PCA9685 over I2C (SDA GPIO8,
   SCL GPIO9), separate servo power supply.
-- ONE fixed overhead camera on a tripod looking down at the board (eye-to-hand). There is no
-  gripper camera.
+- A fixed overhead camera on a tripod looking down at the board (eye-to-hand), plus a USB camera
+  on the wrist (eye-in-hand) for final alignment over a handle and for wrist height.
+  `WRIST_CAMERA_INDEX` is 1 for now, the real lab index is still to be confirmed.
 - Board: printed 3x3 grid, 60 mm cells, ArUco DICT_4X4_50 tags 0 to 3 at the corners. Tag 4 is on
-  top of the wrist to track the gripper.
+  top of the wrist to track the gripper. Optional tag 5 (`WRIST_TAG_ID`, 20 mm `WRIST_TAG_MM`)
+  lies flat near the work area for the wrist camera.
 - Pieces: a red X and a blue O, 3D printed. Each has an ORANGE cylinder handle sticking up, and the
   gripper grabs that cylinder. On the X the cylinder is at the centre. On the O the cylinder sits
   on an orange bar across the ring's hole, so the O has an orientation.
@@ -38,7 +40,8 @@ a gripper camera, MG996 servos everywhere and a C++ firmware, none of which is c
 - Calibrated pulses (us):
   - Gripper (motor 6), increasing pulse closes: wide open 1200, release and approach 1800,
     touching the 13 mm cylinder 1950, firm grip 2000, fully closed empty 2100. These calibration
-    pulses are stored in `config/gripper_calibration.json`. Firmware limits are 400 to 2600.
+    pulses are stored in `config/gripper_calibration.json`. Firmware limits are 1200 to 2100,
+    the calibrated range (robert's 400 to 2600 test limits were not merged).
   - Wrist roll (motor 5): at most 1500, so the kinematic roll range is about -131 to -45.5
     degrees. Straight-down poses keep the current roll.
   - Park: base 2400, shoulder 900, elbow 2000, wrist pitch 2200, wrist roll 1500, gripper 1800.
@@ -50,6 +53,17 @@ a gripper camera, MG996 servos everywhere and a C++ firmware, none of which is c
   With an 80 mm offset the real grip point stopped at 38 to 39 mm in a `--hover-only` run, so the
   old model overestimated the grip point height. The 100 mm `DESCENT_SAFETY_OFFSET_MM` from
   those runs remains in place pending physical validation of the new geometry and joint angles.
+- Planner state with the merged code (offline dry run, no correction saved): with the 100 mm
+  offset only the middle row plans, (1,1) with a -66 degree pitch and the grasp at 116.5 mm.
+  The far and near rows fail with "No reachable descent ... up to 25 degrees of tilt". At 40 mm
+  and at 0 the middle-column cells plan, but S4 goes up to about 180 us past its last measured
+  calibration point (2420) and the near row also takes S3 past 2400 and comes within 90 mm of
+  the base axis.
+- Taught points (8: `data/teach_points/`) against the model: 92.6 mm RMS with the old 113 mm
+  tool, 45.6 mm with the merged geometry (mostly the grip point too high, +28.5 mm on average,
+  and 34 mm sideways). The base is about 11 degrees off (azimuth error +9 to +15 degrees at
+  every point, fitted S1 offset -11.0 +- 1.2). The model pitch is about 21 degrees off the tag
+  tilt. With the merged geometry the park grip point is at (2, 225, 21) mm.
 - Known hardware issues: the PCA9685 OE pin was floating, SDA/SCL idled at 2.3 V instead of 3.3 V,
   and the board had acid flux on it. Random servo motion or `OSError ENODEV` means suspect hardware
   before software, and say so.
@@ -115,7 +129,14 @@ a gripper camera, MG996 servos everywhere and a C++ firmware, none of which is c
   `--hover-only`, and close the rest with the closed-loop correction.
 - `vision/`: `markers.py` (ArUco), `board.py` (homography, cells, board_to_arm), `camera.py`
   (camera model, height-aware projection, effector from the wrist tag), `tracker.py` (live
-  tracking), `viewer.py` (setup and tracking windows).
+  tracking), `viewer.py` (setup and tracking windows, with an optional wrist window),
+  `pickup.py` (orange handle centres).
+- Wrist camera (teammate implementation): `vision/wrist.py` (wrist camera pose and height from a
+  board tag or tag 5), `vision/calibrate_wrist.py` (checkerboard intrinsics),
+  `vision/setup_wrist.py` (preview, click to record the pickup pixel), `gui/wrist_servo.py`
+  (Wrist alignment panel in the robot GUI: teach three jogs, then Align XY). The tracker's
+  `effector(height_mm=h)` intersects the tag ray at the wrist camera's height, and `effector()`
+  without it gives the smoothed tag-pose estimate.
 - Effector from the wrist tag: an offset in the tag's own axes turned by the tag's full
   solvePnP rotation (`EffectorCalibration`, default TAG_TO_EFFECTOR_MM along the gripper), so a
   tilted gripper no longer puts the cross 50 mm off. The 18 mm tag's tilt is noisy (about 1 to
