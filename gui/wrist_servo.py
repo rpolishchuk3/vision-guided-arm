@@ -189,8 +189,9 @@ class WristServo(ttk.LabelFrame):
             self.preview = None
             preview.close()
 
-    def observe(self, camera, pickup, radius):
-        from vision.pickup import orange_centers, stable_orange_center
+    def observe(self, camera, pickup, radius, *, allow_coarse=False):
+        from vision.pickup import (WristTarget, coarse_orange_centers, orange_centers, stable_orange_center,
+                                   stable_wrist_target)
         from vision.viewer import FrameSource
 
         if self.preview is not None and self.preview.settings != (camera, pickup, radius):
@@ -206,15 +207,21 @@ class WristServo(ttk.LabelFrame):
             for _ in range(4):
                 source.read()
             samples = []
+            coarse_samples = []
             for _ in range(cfg.PICKUP_SAMPLE_FRAMES):
                 frame = source.read()
                 frame_size = self.validate_wrist_frame(frame, pickup, radius)
                 samples.append(orange_centers(frame, radius))
+                if allow_coarse and radius is not None:
+                    coarse_samples.append(coarse_orange_centers(frame, radius))
         except SystemExit as exc:
             raise ValueError(str(exc)) from exc
-        center = stable_orange_center(samples)
+        if radius is None:
+            target = WristTarget(stable_orange_center(samples), False)
+        else:
+            target = stable_wrist_target(samples, coarse_samples)
         self.frame_size = frame_size
-        return center
+        return target
 
     def validate_wrist_frame(self, frame, pickup, radius):
         frame_size = frame.shape[1], frame.shape[0]
@@ -282,7 +289,7 @@ class WristServo(ttk.LabelFrame):
             step = self.step_mm()
             self.move_xy(start, model, x + dx * step, y + dy * step, reference)
             if self.preview is not None:
-                self.preview.samples.clear()
+                self.preview.clear_samples()
             self.message.set('Wait for the arm to stop. Check that the orange center is in view.')
         except ValueError as exc:
             self.message.set(str(exc))
@@ -321,7 +328,7 @@ class WristServo(ttk.LabelFrame):
                 if settings != self.taught_settings:
                     raise ValueError('Reset after changing camera, pickup pixel or handle radius.')
                 self.check_hover(pose)
-            center = self.observe(*settings)
+            center = self.observe(*settings).center
             if not self.samples:
                 self.reference = HoverPose(pose.tcp, pose.pitch_deg, pose.roll_deg)
             samples = self.samples + [(pose, center)]
@@ -374,6 +381,8 @@ class WristServo(ttk.LabelFrame):
             settings = self.settings()
             if settings != self.taught_settings:
                 raise ValueError('Restore the taught wrist camera settings before approaching.')
+            if settings[2] is None:
+                raise ValueError('Save the handle radius in wrist setup before approaching.')
             camera = int(self.overhead_entry.get())
             if camera < 0 or camera == settings[0]:
                 raise ValueError('Choose a different index for the overhead camera.')
@@ -421,7 +430,11 @@ class WristServo(ttk.LabelFrame):
                 self.approach = None
                 self.remaining = 9
                 self.expected = None
-                self.step()
+                if observation.piece_xy is None:
+                    expected_delta = tuple(target - grip for target, grip in zip(approach.target, observation.grip_xy))
+                    self.step(expected_wrist_delta=expected_delta)
+                else:
+                    self.step()
                 return
             if self.remaining == 1:
                 raise ValueError('Overhead approach reached its move limit.')
@@ -434,7 +447,7 @@ class WristServo(ttk.LabelFrame):
         except (ValueError, SystemExit, cv2.error) as exc:
             self.stop(str(exc))
 
-    def step(self):
+    def step(self, *, expected_wrist_delta=None):
         self.pending = None
         try:
             settings = self.settings()
@@ -447,21 +460,38 @@ class WristServo(ttk.LabelFrame):
                 raise ValueError(f'Arm is outside the {cfg.WRIST_TEACH_RANGE_MM:g} mm taught radius.')
             if self.expected is not None and start != self.expected:
                 raise ValueError('Arm command changed during alignment.')
-            center = self.observe(*settings)
+            if settings[2] is None:
+                raise ValueError('Save the handle radius in wrist setup before Align XY.')
+            target = self.observe(*settings, allow_coarse=True)
+            center = target.center
             pickup = settings[1]
             error = math.dist(center, pickup)
+            wrist_delta = (pickup[0] - center[0], pickup[1] - center[1]) @ self.mapping
+            if (expected_wrist_delta is not None
+                    and math.dist(wrist_delta, expected_wrist_delta) > cfg.APPROACH_WRIST_AGREEMENT_MM):
+                raise ValueError('The wrist target does not match the last overhead location.')
             if error <= 3:
-                self.stop(f'Aligned within {error:.1f} px.')
+                if target.has_rim:
+                    self.stop(f'Aligned within {error:.1f} px.')
+                else:
+                    self.stop('Orange patch is centered. The cylinder rim is still needed for final alignment.')
                 return
             if self.remaining == 1:
-                self.stop(f'Step limit reached with {error:.1f} px remaining.')
+                if target.has_rim:
+                    self.stop(f'Step limit reached with {error:.1f} px remaining.')
+                else:
+                    self.stop('Coarse step limit reached before the cylinder rim was visible.')
                 return
-            delta = 0.5 * ((pickup[0] - center[0], pickup[1] - center[1]) @ self.mapping)
-            delta *= min(1.0, self.step_mm() / math.hypot(*delta))
+            delta = 0.5 * wrist_delta
+            step = self.step_mm()
+            if not target.has_rim:
+                step = min(step, cfg.WRIST_COARSE_STEP_MM)
+            delta *= min(1.0, step / math.hypot(*delta))
             x, y = pose.tcp[:2] + delta
             self.expected = self.move_xy(start, model, x, y, reference)
             self.remaining -= 1
-            self.message.set(f'Aligning, {error:.1f} px from pickup point.')
+            stage = 'Rim alignment' if target.has_rim else 'Coarse orange alignment'
+            self.message.set(f'{stage}, {error:.1f} px from pickup point.')
         except (ImportError, ValueError) as exc:
             self.stop(str(exc))
 

@@ -7,8 +7,8 @@ from tkinter import ttk
 import cv2
 
 from config import vision_config as cfg
-from vision.pickup import orange_centers, stable_orange_center
-from vision.viewer import FrameSource, draw_pickup_alignment
+from vision.pickup import coarse_orange_centers, orange_centers, stable_orange_center, stable_wrist_target
+from vision.viewer import GREEN, YELLOW, FrameSource, draw_pickup_alignment
 
 
 class WristPreview(tk.Toplevel):
@@ -25,6 +25,7 @@ class WristPreview(tk.Toplevel):
         self.pending = None
         self.photo = None
         self.samples = deque(maxlen=cfg.PICKUP_SAMPLE_FRAMES)
+        self.coarse_samples = deque(maxlen=cfg.PICKUP_SAMPLE_FRAMES)
         self.title('Wrist camera during Teach')
         self.protocol('WM_DELETE_WINDOW', panel.close_preview)
         self.image = ttk.Label(self, padding=6)
@@ -41,22 +42,37 @@ class WristPreview(tk.Toplevel):
             frame = self.source.read()
             pickup, radius = self.settings[1:]
             self.panel.validate_wrist_frame(frame, pickup, radius)
-            visible = orange_centers(frame, radius)
+            color = GREEN
             if self.panel.app.motion_locked:
-                self.samples.clear()
+                self.clear_samples()
                 targets = []
                 status = 'Wait for the arm to settle.'
             else:
+                visible = orange_centers(frame, radius)
                 self.samples.append(visible)
+                coarse = []
+                if radius is not None:
+                    coarse = coarse_orange_centers(frame, radius)
+                    self.coarse_samples.append(coarse)
                 try:
-                    targets = [stable_orange_center(self.samples)]
+                    if radius is None:
+                        targets = [stable_orange_center(self.samples)]
+                        status = 'Orange center found. Save a handle radius before alignment.'
+                    else:
+                        target = stable_wrist_target(self.samples, self.coarse_samples)
+                        targets = [target.center]
+                        if target.has_rim:
+                            count = sum(bool(sample) for sample in self.samples)
+                            status = f'Stable orange center in {count}/{len(self.samples)} frames.'
+                        else:
+                            color = YELLOW
+                            status = 'Orange patch found. Show more of the rim for Teach and final alignment.'
                 except ValueError as exc:
-                    targets = visible if len(visible) > 1 else []
+                    targets = visible if len(visible) > 1 else coarse
+                    if len(targets) < 2:
+                        targets = []
                     status = str(exc)
-                else:
-                    count = sum(bool(sample) for sample in self.samples)
-                    status = f'Stable orange center in {count}/{len(self.samples)} frames.'
-            draw_pickup_alignment(frame, pickup, None, radius, overlay_text=False, targets=targets)
+            draw_pickup_alignment(frame, pickup, None, radius, overlay_text=False, targets=targets, target_color=color)
             scale = min(1.0, cfg.WRIST_PREVIEW_MAX_PX / max(frame.shape[:2]))
             if scale < 1.0:
                 frame = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
@@ -71,6 +87,10 @@ class WristPreview(tk.Toplevel):
             self.panel.message.set(str(exc))
             return
         self.pending = self.after(cfg.WRIST_PREVIEW_INTERVAL_MS, self.refresh)
+
+    def clear_samples(self):
+        self.samples.clear()
+        self.coarse_samples.clear()
 
     def close(self):
         if self.pending is not None:

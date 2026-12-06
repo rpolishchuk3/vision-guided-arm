@@ -16,7 +16,13 @@ class Piece:
     pixel: tuple[float, float]
 
 
-def orange_blobs(hsv):
+@dataclass(frozen=True)
+class WristTarget:
+    center: tuple[float, float]
+    has_rim: bool
+
+
+def orange_blobs(hsv, *, allow_clipped=False):
     mask = cv2.inRange(hsv, cfg.PICKUP_HSV_LOW, cfg.PICKUP_HSV_HIGH)
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
@@ -24,7 +30,7 @@ def orange_blobs(hsv):
     height, width = mask.shape
     for contour in contours:
         x, y, w, h = cv2.boundingRect(contour)
-        if x == 0 or y == 0 or x + w == width or y + h == height:
+        if not allow_clipped and (x == 0 or y == 0 or x + w == width or y + h == height):
             continue
         moments = cv2.moments(contour)
         if moments["m00"] < cfg.PICKUP_MIN_AREA_PX:
@@ -38,7 +44,7 @@ def orange_centers(frame, radius_px=None):
     if radius_px is None:
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
         return [center for center, area in orange_blobs(hsv)]
-    return [(u, v) for u, v, radius in orange_rims(frame, radius_px)]
+    return [(u, v) for u, v, radius in orange_rims(frame, radius_px, allow_edge=True)]
 
 
 def stable_orange_center(samples):
@@ -55,7 +61,27 @@ def stable_orange_center(samples):
     return center
 
 
-def orange_rims(frame, radius_px, other_radius_px=None):
+def coarse_orange_centers(frame, radius_px):
+    """Find the visible portion of a plausible orange cylinder, including clipped blobs."""
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    rim_area = math.pi * radius_px**2
+    minimum = rim_area * cfg.PICKUP_COARSE_MIN_AREA_FRACTION
+    maximum = rim_area * cfg.PICKUP_COARSE_MAX_AREA_FRACTION
+    return [center for center, area in orange_blobs(hsv, allow_clipped=True) if minimum <= area <= maximum]
+
+
+def stable_wrist_target(rim_samples, coarse_samples=()):
+    """Prefer a stable rim and fall back only when the rim evidence is sparse."""
+    try:
+        return WristTarget(stable_orange_center(rim_samples), True)
+    except ValueError:
+        if (not coarse_samples or any(len(sample) > 1 for sample in rim_samples)
+                or sum(bool(sample) for sample in rim_samples) >= cfg.PICKUP_MIN_STABLE_FRAMES):
+            raise
+    return WristTarget(stable_orange_center(coarse_samples), False)
+
+
+def orange_rims(frame, radius_px, other_radius_px=None, *, allow_edge=False):
     """Return (u, v, radius) for orange rims within the expected size range."""
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
     orange = cv2.inRange(hsv, cfg.PICKUP_HSV_LOW, cfg.PICKUP_HSV_HIGH)
@@ -88,10 +114,14 @@ def orange_rims(frame, radius_px, other_radius_px=None):
     direction_x, direction_y = np.cos(angles), np.sin(angles)
     candidates = []
     for u, v, radius in circles[0]:
-        if u - radius < 0 or v - radius < 0 or round(u + radius) >= width or round(v + radius) >= height:
+        if not allow_edge and (
+            u - radius < 0 or v - radius < 0 or round(u + radius) >= width or round(v + radius) >= height
+        ):
             continue
         inner = max(1, round(radius * 0.75))
         x, y = round(u), round(v)
+        if x - inner < 0 or y - inner < 0 or x + inner >= width or y + inner >= height:
+            continue
         local = orange[y - inner:y + inner + 1, x - inner:x + inner + 1]
         disk = circle_mask(inner)
         fraction = cv2.countNonZero(cv2.bitwise_and(local, disk)) / cv2.countNonZero(disk)
@@ -99,9 +129,12 @@ def orange_rims(frame, radius_px, other_radius_px=None):
             continue
         edge_x = np.rint(u + radius * direction_x).astype(int)
         edge_y = np.rint(v + radius * direction_y).astype(int)
-        distances = edge_distance[edge_y, edge_x]
+        in_frame = (edge_x >= 0) & (edge_x < width) & (edge_y >= 0) & (edge_y < height)
+        if np.mean(in_frame) < cfg.PICKUP_XY_MIN_VISIBLE_RIM:
+            continue
+        distances = edge_distance[edge_y[in_frame], edge_x[in_frame]]
         supported = distances <= cfg.PICKUP_RIM_EDGE_TOLERANCE_PX
-        coverage = float(np.mean(supported))
+        coverage = np.count_nonzero(supported) / len(in_frame)
         if coverage >= cfg.PICKUP_RIM_MIN_EDGE_FRACTION:
             # Prefer a more complete rim, then the fit closest to the edge.
             score = (-coverage, float(np.mean(distances[supported])))

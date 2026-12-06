@@ -279,7 +279,9 @@ python -m vision.setup_wrist --camera 1
 
 The preview shows the detected orange center and its pixel offset from the crosshair. Adjust the mount and focus with the wrist at pickup hover. With the jaws physically centered over a cylinder, left-click the center of its orange top, right-click the top rim, and press **S** to save. Use the rim measurement for the blue O, whose orange support bar can shift the center of the color blob.
 
-A green marker indicates one target. Yellow markers show the candidates when several are visible. Align XY waits for a single target. If you only have one piece in view, check focus and set the saved radius from the center of the cylinder's top to its rim.
+A green marker indicates one target. Yellow markers show the candidates when several are visible. Align XY waits for a single target. Start Teach with some space around the orange rim so it stays in frame through both jogs. If you only have one piece in view, check focus and set the saved radius from the center of the cylinder's top to its rim.
+
+With a saved handle radius, **Align XY** can start from a single partially visible orange patch. The preview shows it in yellow. Coarse moves are limited to 0.5 mm and hold the taught hover Z. A stable rim switches the controller to precise alignment, shown in green. Teach and final alignment use the rim, and the Z check requires the entire rim.
 
 **Servo the arm to the orange center.** Close the setup preview to free the camera, then launch `python -m gui.robot_control`. **Wrist alignment** loads the saved camera index, **Pickup U**, **Pickup V**, and **Handle radius (px)**. If the radius is left empty, the GUI uses the center of the orange color blob.
 
@@ -294,8 +296,8 @@ After the third successful **Teach**, Robot Arm Control saves the hover pose, al
 Once the arm's commanded hover pose has been checked on the physical rig, start at the taught hover height with the jaws pointing straight down. Close the camera preview windows so Robot Arm Control can open both cameras.
 
 1. Under **Wrist alignment**, enter the FireWire camera index and select **X** or **O**. If several pieces of the selected type are visible, enter the target's zero-based **Cell r,c**, such as `1,1` for the center.
-2. Click **Approach and align**. Each overhead correction uses a fresh image of the board tags, gripper tag 4, and selected piece. The command holds the taught hover height and orientation. The approach stops if tracking is lost, the piece moves, or the observed gripper height disagrees with the commanded hover.
-3. Within 5 mm of the piece, the GUI releases the FireWire camera and starts wrist **Align XY**. The final alignment uses the taught jaw-center pixel and the orange rim. Keep the pickup area within 15 mm of the wrist Teach position. **Hold / cancel motion** stops either stage.
+2. Start with the gripper slightly to one side so the overhead view can see the selected piece. Click **Approach and align**. Each overhead correction uses fresh board and gripper tags and holds the taught hover height and orientation. If the piece is already under the gripper, use **Align XY** directly.
+3. The GUI switches to **Align XY** within 5 mm of the piece. If the gripper hides an already detected piece within 12 mm, the GUI can switch early after checking that the wrist detection agrees with the last overhead location. Keep the pickup area within 15 mm of the wrist Teach position. **Hold / cancel motion** stops either stage.
 4. Once aligned, use the wrist Z check if desired, then use Cartesian Control for descent and S6 to grasp. The approach and handoff complete at hover.
 
 Use this mode for X and O pieces with orange pickup cylinders. The overhead camera uses the board tags for workspace coordinates and marks orange candidates. Click a marked center to print its approximate arm X/Y. The wrist camera reports the difference between the nearest orange center and the pickup crosshair in camera pixels. Grasp Z is a configured height above the board.

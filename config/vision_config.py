@@ -28,6 +28,12 @@ PICKUP_RIM_EDGE_THRESHOLD = 75
 PICKUP_RIM_VOTE_THRESHOLD = 20
 PICKUP_RIM_MIN_EDGE_FRACTION = 2 / 3
 PICKUP_RIM_EDGE_TOLERANCE_PX = 2.5
+# XY alignment can use a rim that only just touches the image boundary.
+PICKUP_XY_MIN_VISIBLE_RIM = 0.90
+# Visible orange area relative to the taught rim area for rough acquisition.
+PICKUP_COARSE_MIN_AREA_FRACTION = 0.10
+PICKUP_COARSE_MAX_AREA_FRACTION = 3.0
+WRIST_COARSE_STEP_MM = 0.5
 # Require repeated observations of one center at a settled arm pose.
 PICKUP_SAMPLE_FRAMES = 7
 PICKUP_MIN_STABLE_FRAMES = 3
@@ -82,6 +88,9 @@ BOARD_MOVED_PX = 10.0           # report a board move when its centre shifts mor
 
 # Overhead approach at a verified hover. Measure again after every correction.
 APPROACH_HANDOFF_MM = 5.0
+# The gripper can cover a selected piece before reaching the normal handoff.
+APPROACH_OCCLUDED_HANDOFF_MM = 12.0
+APPROACH_WRIST_AGREEMENT_MM = 8.0
 APPROACH_STEP_MM = 4.0
 APPROACH_GAIN = 0.6
 APPROACH_MAX_MOVES = 15

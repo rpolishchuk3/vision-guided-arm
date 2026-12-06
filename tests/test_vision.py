@@ -17,7 +17,8 @@ from vision import board as board_geometry
 from vision.camera import locate_effector, point_below
 from vision.markers import board_tags_only, create_detector, detect_tags
 from vision.overhead_pickup import ApproachObservation, approach_correction, observe_approach
-from vision.pickup import colored_pieces, orange_centers, stable_orange_center
+from vision.pickup import (coarse_orange_centers, colored_pieces, orange_centers, orange_rims, stable_orange_center,
+                           stable_wrist_target)
 from vision.rim_depth import RimDepthCheck
 from vision.tracker import BoardTracker
 from vision.wrist import WristCalibration, WristTracker
@@ -221,6 +222,33 @@ class VisionTests(unittest.TestCase):
             self.assertLess(distance(both[0], (90.0, 90.0)), 2.0)
             self.assertEqual(both[1], (310.0, 90.0))
 
+    def test_wrist_xy_accepts_tangent_rim_but_z_requires_full_rim(self):
+        for x, expected in ((25, [(25.0, 90.0)]), (19, [])):
+            with self.subTest(x=x):
+                frame = np.zeros((180, 240, 3), np.uint8)
+                cv2.circle(frame, (x, 90), 26, (105, 145, 225), -1, cv2.LINE_AA)
+                candidate = np.array([[[x, 90, 26]]], dtype=np.float32)
+                with patch("vision.pickup.cv2.HoughCircles", return_value=candidate):
+                    self.assertEqual(orange_centers(frame, radius_px=26), expected)
+                    self.assertEqual(orange_rims(frame, radius_px=26), [])
+
+    def test_wrist_acquires_clipped_color_then_prefers_the_rim(self):
+        frame = np.zeros((180, 240, 3), np.uint8)
+        cv2.circle(frame, (4, 90), 25, (105, 145, 225), -1, cv2.LINE_AA)
+        coarse = coarse_orange_centers(frame, 25)
+        self.assertEqual(len(coarse), 1)
+        self.assertLess(coarse[0][0], 25)
+        self.assertEqual(orange_centers(frame, 25), [])
+        acquired = stable_wrist_target([[]] * 7, [coarse] * 7)
+        self.assertFalse(acquired.has_rim)
+
+        rim = [(40.0, 90.0)]
+        refined = stable_wrist_target([rim] * 3, [coarse] * 7)
+        self.assertTrue(refined.has_rim)
+        self.assertEqual(refined.center, rim[0])
+        with self.assertRaisesRegex(ValueError, "2 orange candidates"):
+            stable_wrist_target([[]] * 7, [[(40, 90), (175, 90)]] * 7)
+
     def test_wrist_rim_depth_reports_downward_correction_from_orange_top(self):
         frame = np.zeros((180, 240, 3), np.uint8)
         cv2.circle(frame, (120, 90), 26, (0, 165, 255), -1, cv2.LINE_AA)
@@ -265,6 +293,16 @@ class VisionTests(unittest.TestCase):
             approach_correction(ApproachObservation((150, 5), (150, 2), 20), 80)
         with self.assertRaisesRegex(ValueError, "target moved"):
             approach_correction(close, 55, (180, 5))
+
+    def test_occluded_target_needs_prior_detection_and_nearby_gripper(self):
+        occluded = ApproachObservation(None, (150, 2), 55)
+        with self.assertRaisesRegex(ValueError, "use Align XY"):
+            approach_correction(occluded, 55)
+        with self.assertRaisesRegex(ValueError, "before the gripper was close enough"):
+            approach_correction(occluded, 55, (150, 25))
+        self.assertIsNone(approach_correction(occluded, 55, (150, 12)))
+        with self.assertRaisesRegex(ValueError, "safe hover"):
+            approach_correction(ApproachObservation(None, (150, 2), 20), 55, (150, 12))
 
     def test_wrist_height_fuses_with_overhead_xy_and_clears_on_occlusion(self):
         wrist_scene = Scene((110.0, 120.0, -100.0))

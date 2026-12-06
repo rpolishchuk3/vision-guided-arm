@@ -68,6 +68,11 @@ In Wrist alignment, enter the FireWire camera index, select X or O, and
 click Approach and align. If several pieces have that label, enter a
 zero-based Cell r,c. The center cell is 1,1.
 
+Start slightly off to one side so the overhead camera can see the piece.
+If the piece is already under the jaws, use Align XY directly. If the
+gripper covers an acquired piece near the end of the approach, the GUI
+checks the wrist view for a matching target before making another move.
+
 The handoff passes if the overhead camera guides small X/Y corrections at hover. Within
 5 mm, the GUI switches to the wrist camera and finishes with "Aligned
 within ... px". If tracking fails or motion looks wrong, use Hold /

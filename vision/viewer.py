@@ -233,7 +233,8 @@ def run_setup(source):
             return
 
 
-def draw_pickup_alignment(frame, pickup_pixel, grasp_z_mm, radius_px=None, *, overlay_text=True, targets=None):
+def draw_pickup_alignment(frame, pickup_pixel, grasp_z_mm, radius_px=None, *, overlay_text=True, targets=None,
+                          target_color=GREEN):
     if targets is None:
         targets = orange_centers(frame, radius_px)
     aim = tuple(round(value) for value in pickup_pixel)
@@ -244,8 +245,8 @@ def draw_pickup_alignment(frame, pickup_pixel, grasp_z_mm, radius_px=None, *, ov
     if len(targets) == 1:
         u, v = targets[0]
         center = (round(u), round(v))
-        cv2.circle(frame, center, 8, GREEN, 2)
-        cv2.line(frame, aim, center, GREEN, 2)
+        cv2.circle(frame, center, 8, target_color, 2)
+        cv2.line(frame, aim, center, target_color, 2)
         status = "Orange minus pickup: du {:+.1f}, dv {:+.1f} px".format(u - aim[0], v - aim[1])
     elif len(targets) > 1:
         for u, v in targets:

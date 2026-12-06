@@ -12,7 +12,7 @@ from vision.pickup import colored_pieces
 
 @dataclass(frozen=True)
 class ApproachObservation:
-    piece_xy: tuple[float, float]
+    piece_xy: tuple[float, float] | None
     grip_xy: tuple[float, float]
     grip_height_mm: float
 
@@ -36,9 +36,10 @@ def observe_approach(frame, tracker, kind, cell):
             continue
         if cell is None or board.cell_at_board(*xy) == cell:
             matches.append(board.board_to_arm(*xy))
-    if len(matches) != 1:
+    if len(matches) > 1:
         raise ValueError(f"Found {len(matches)} matching {kind} pieces. Select a cell or isolate one piece.")
-    return ApproachObservation(matches[0], board.board_to_arm(grip.board_x, grip.board_y), grip.height_mm)
+    target = matches[0] if matches else None
+    return ApproachObservation(target, board.board_to_arm(grip.board_x, grip.board_y), grip.height_mm)
 
 
 def approach_correction(observation, commanded_z, initial_target=None):
@@ -49,6 +50,12 @@ def approach_correction(observation, commanded_z, initial_target=None):
             f"Overhead grip height {observation.grip_height_mm:.1f} mm disagrees with a safe hover "
             f"at commanded Z {commanded_z:.1f} mm. Check the physical pose."
         )
+    if observation.piece_xy is None:
+        if initial_target is None:
+            raise ValueError("The overhead camera cannot see the selected piece. If it is already under the jaws, use Align XY.")
+        if dist(initial_target, observation.grip_xy) > cfg.APPROACH_OCCLUDED_HANDOFF_MM:
+            raise ValueError("The overhead camera lost the piece before the gripper was close enough to hand off.")
+        return None
     if initial_target is not None and dist(observation.piece_xy, initial_target) > cfg.APPROACH_TARGET_DRIFT_MM:
         raise ValueError("The overhead target moved during the approach.")
     error = dist(observation.piece_xy, observation.grip_xy)
