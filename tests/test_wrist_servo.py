@@ -22,6 +22,7 @@ class WristServoTests(unittest.TestCase):
         model.inverse_kinematics.return_value = [SimpleNamespace(pwm=target)]
         servo.pose = Mock(return_value=(start, model, pose))
         servo.observe = Mock(return_value=(120.0, 100.0))
+        servo.step_mm = Mock(return_value=0.5)
         servo.expected = None
         servo.remaining = 9
         servo.capture = None
@@ -30,7 +31,7 @@ class WristServoTests(unittest.TestCase):
 
         servo.step()
 
-        self.assertEqual(model.inverse_kinematics.call_args.args, (182.0, 10.0, 50.0, -90.0, 0.0))
+        self.assertEqual(model.inverse_kinematics.call_args.args, (180.5, 10.0, 50.0, -90.0, 0.0))
         model.validate_path.assert_called_once_with(start, target)
         servo.app.move_cartesian.assert_called_once_with(start, target)
 

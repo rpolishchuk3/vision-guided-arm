@@ -7,9 +7,6 @@ from tkinter import ttk
 from config.vision_config import WRIST_CAMERA_INDEX
 
 
-JOG_MM = 2.0
-
-
 class WristServo(ttk.LabelFrame):
     def __init__(self, parent, app):
         super().__init__(parent, text='Wrist alignment', padding=8)
@@ -30,16 +27,22 @@ class WristServo(ttk.LabelFrame):
             entry.insert(0, default)
             entry.pack(side='left', padx=(4, 8))
             self.fields.append(entry)
+        buttons = ttk.Frame(self)
+        buttons.pack(fill='x', pady=(4, 0))
+        ttk.Label(buttons, text='Step (mm)').pack(side='left')
+        self.step_entry = ttk.Entry(buttons, width=5)
+        self.step_entry.insert(0, '0.5')
+        self.step_entry.pack(side='left', padx=(4, 8))
         for label, action in (
             ('Teach', self.teach),
-            ('Jog +X', lambda: self.jog(JOG_MM, 0.0)),
-            ('Jog −X', lambda: self.jog(-JOG_MM, 0.0)),
-            ('Jog +Y', lambda: self.jog(0.0, JOG_MM)),
-            ('Jog −Y', lambda: self.jog(0.0, -JOG_MM)),
+            ('Jog +X', lambda: self.jog(1, 0)),
+            ('Jog −X', lambda: self.jog(-1, 0)),
+            ('Jog +Y', lambda: self.jog(0, 1)),
+            ('Jog −Y', lambda: self.jog(0, -1)),
             ('Reset', self.reset),
             ('Align XY', self.start),
         ):
-            ttk.Button(row, text=label, command=action).pack(side='left', padx=3)
+            ttk.Button(buttons, text=label, command=action).pack(side='left', padx=3)
         ttk.Label(self, textvariable=self.message, wraplength=740).pack(anchor='w')
 
     def settings(self):
@@ -47,6 +50,12 @@ class WristServo(ttk.LabelFrame):
         if min(camera, u, v) < 0:
             raise ValueError('Use nonnegative camera and pixel coordinates.')
         return camera, (u, v)
+
+    def step_mm(self):
+        step = float(self.step_entry.get().strip().replace(',', '.'))
+        if not 0 < step <= 2.0:
+            raise ValueError('Enter a step greater than zero and at most 2 mm.')
+        return step
 
     def observe(self, camera, pickup):
         from vision.pickup import orange_centers
@@ -120,7 +129,8 @@ class WristServo(ttk.LabelFrame):
                 self.check_hover(pose)
                 reference = self.samples[0][0]
             x, y = pose.tcp[:2]
-            self.move_xy(start, model, x + dx, y + dy, reference)
+            step = self.step_mm()
+            self.move_xy(start, model, x + dx * step, y + dy * step, reference)
             self.message.set('Wait for the arm to stop. Check that the orange center is in view.')
         except ValueError as exc:
             self.message.set(str(exc))
@@ -166,7 +176,8 @@ class WristServo(ttk.LabelFrame):
                 pixels = np.array([sample[1] for sample in samples])
                 xy_delta = xy[1:] - xy[0]
                 pixel_delta = pixels[1:] - pixels[0]
-                if (min(np.linalg.svd(xy_delta, compute_uv=False)) < 1.0
+                if (min(np.linalg.svd(xy_delta, compute_uv=False)) < 0.1
+                        or np.linalg.cond(xy_delta) > 10.0
                         or min(np.linalg.svd(pixel_delta, compute_uv=False)) < 3.0
                         or np.linalg.cond(pixel_delta) > 10.0):
                     raise ValueError('Teach two distinct directions with visible pixel movement.')
@@ -215,7 +226,7 @@ class WristServo(ttk.LabelFrame):
                 self.stop(f'Step limit reached with {error:.1f} px remaining.')
                 return
             delta = 0.5 * ((pickup[0] - center[0], pickup[1] - center[1]) @ self.mapping)
-            delta *= min(1.0, 2.0 / math.hypot(*delta))
+            delta *= min(1.0, self.step_mm() / math.hypot(*delta))
             x, y = pose.tcp[:2] + delta
             self.expected = self.move_xy(start, model, x, y, reference)
             self.remaining -= 1
