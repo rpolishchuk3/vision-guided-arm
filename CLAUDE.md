@@ -21,7 +21,9 @@ MG996 servos everywhere and a C++ firmware, neither of which is current).
 - A fixed overhead camera on a tripod looking down at the board (eye-to-hand), plus a USB camera
   on the wrist (eye-in-hand) for final alignment over a handle and for wrist height.
   `WRIST_CAMERA_INDEX` is 1 for now, the real lab index is still to be confirmed.
-- Board: printed 3x3 grid, 60 mm cells, ArUco DICT_4X4_50 tags 0 to 3 at the corners. Tag 4 is on
+- Board: printed 3x3 grid at about 96.7 percent, so 58 mm cells (`CELL_MM`) and 48 mm board tag
+  squares, ArUco DICT_4X4_50 tags 0 to 3 at the corners. `config/board_layout.json` was made
+  with 58 mm cells, and loading a layout warns if its cell size differs. Tag 4 is on
   top of the wrist to track the gripper. Optional tag 5 (`WRIST_TAG_ID`, 20 mm `WRIST_TAG_MM`)
   lies flat near the work area for the wrist camera.
 - Pieces: a red X and a blue O, 3D printed. Each has an ORANGE cylinder handle sticking up, and the
@@ -45,8 +47,11 @@ MG996 servos everywhere and a C++ firmware, neither of which is current).
   - Wrist roll (motor 5): at most 1500, so the kinematic roll range is about -131 to -45.5
     degrees. Straight-down poses keep the current roll.
   - Park: base 2400, shoulder 900, elbow 2000, wrist pitch 2200, wrist roll 1500, gripper 1800.
-- Board centre is 150 mm from the base axis (rows at 90, 150, 210). The planner tilts as needed
-  and raises the release when the piece hangs tilted.
+- Board centre is 139 mm from the base axis (rows at 81, 139, 197). Typed "1 1" is (139, 0) and
+  "0 0" is (197, 58). The planner tilts as needed and raises the release when the piece hangs
+  tilted. With the board this close, 130 mm above cell (2, 1) is out of reach (teach approach
+  120 mm) and the calibration poses stop at rows 1.8 (fit) and 1.65 (check) to keep S4 inside
+  its calibration. The planner notes below were made with the 150 mm centre.
 - First real run (pick 1 1): the tip landed about 180 mm out instead of 140 and scraped the board.
   The corrected references explain the sideways part only. A later `--hover-only` run with a
   40 mm offset was still too low (the arm had to be held up) and the gripper visibly tilted.
@@ -83,9 +88,12 @@ MG996 servos everywhere and a C++ firmware, neither of which is current).
   before they move the arm.
 - `scripts/goto_point.py`: go to a typed cell or point, or a clicked board point, by a staged
   path, then correct with the overhead camera (half the error per step, height weighted 0.3,
-  stop under 5 mm or after 6 corrections). The wrist roll is never commanded. The grip point is
-  the averaged tag 4 centre plus a fixed arm-frame offset fitted from `data/teach_points/`
-  (8.5 mm held out, the tag tilt is too biased to use). `--train` writes
+  stop under 5 mm or after 6 corrections). The wrist roll is never commanded (S5 is sent with its
+  current pulse as start and target). A click is the point on the paper (z = 0) with the target
+  height added above it. Only the newest click made while "Target:" waits is used, and every
+  click prints its cell and arm point and is drawn on the image. The grip point is the averaged
+  tag 4 centre plus a fixed arm-frame offset fitted from `data/teach_points/`: (-14.1, -19.7,
+  -162.7) mm, 7.3 mm held out (the tag tilt is too biased to use). `--train` writes
   `config/goto_correction.json` (command minus target per cell at 60 and 90 mm), `--simulate`
   runs offline. Logic in `robot/goto.py` and `robot/goto_session.py`, settings in
   `config/goto_config.py`, converged moves logged in `data/goto_points/`.
@@ -108,7 +116,10 @@ MG996 servos everywhere and a C++ firmware, neither of which is current).
   gripper tilts gradually toward a pitch that keeps every joint inside its measured calibration.
   Every waypoint prints the planned upper arm and forearm angles from horizontal and the gripper
   angle from vertical (`level_text`), to check with a phone level. `plan_park_return` brings the
-  arm back to the park pulses the same way before the firmware park.
+  arm back to the park pulses the same way before the firmware park. A start above
+  `TRAVEL_Z_MM` that cannot travel at its own height (the arm straight up, grip point 388 mm) is
+  lowered first (`lower_start`): straight down when reachable, otherwise one checked joint move
+  to the highest reachable travel height above the board centre.
 - `scripts/pick_place_demo.py`: runs one pick-and-place with per-step confirmation (`--dry-run`
   offline, `--hover-only` visits the hover points and never descends).
 - `config/motion_config.py`: all pick-and-place and gripper tunables.
@@ -121,7 +132,9 @@ MG996 servos everywhere and a C++ firmware, neither of which is current).
   points, with held-out errors, and the camera effector offset in the tag's axes. Both are
   offered for saving: `config/kinematic_correction.json` and `config/effector_calibration.json`.
   `--fit-only DATAFILE` re-fits offline. `Arm.start_move` and `Arm.move_finished` let it keep
-  reading keys during a move.
+  reading keys during a move. The two saved runs were taught with a 60 mm layout and a 150 mm
+  centre. `load_teach_run` converts such runs on loading (true points from today's cells and
+  placement, camera rebuilt for 58 mm cells, tag poses solved again). The files stay raw.
 - `scripts/calibrate_kinematics.py`: camera calibration of the kinematics from the wrist tag.
   `--list-poses` plans offline, `--fit-only DATAFILE` re-fits saved data, the live run moves the
   arm after one confirmation. Poses are 100 to 130 mm high, reached by staged transits. It holds
