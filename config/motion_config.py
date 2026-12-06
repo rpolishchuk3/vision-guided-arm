@@ -1,6 +1,8 @@
 """Pick-and-place and gripper settings. Lengths in mm (arm frame, z up from the table),
 angles in degrees, times in seconds, pulses in microseconds."""
 
+from config.vision_config import CELL_MM, GRID_CELLS
+
 # Step 1: piece geometry, measured with calipers
 
 # Top of the orange cylinder handle above the table
@@ -79,9 +81,10 @@ TRANSIT_MIN_Z_MM = HANDLE_TOP_MM + GRASP_Z_MM + TRANSIT_MARGIN_MM
 # hang over the cell edges
 BOARD_KEEPOUT_MARGIN_MM = 30.0
 
-# Pose to wait in above the board centre, between moves and before parking. Board centre in
-# board mm is (90, 90). READY_Z_MM must be reachable straight down above the centre cell.
-READY_BOARD_MM = (90.0, 90.0)
+# Pose to wait in above the board centre, between moves and before parking. The board centre in
+# board mm is half the grid, (87, 87) with 58 mm cells. READY_Z_MM must be reachable straight
+# down above the centre cell.
+READY_BOARD_MM = (CELL_MM * GRID_CELLS / 2, CELL_MM * GRID_CELLS / 2)
 READY_Z_MM = 100.0
 
 # Step 4: gripper orientation

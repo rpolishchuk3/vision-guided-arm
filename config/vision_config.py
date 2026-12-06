@@ -77,8 +77,8 @@ ARUCO_DICTIONARY = "DICT_4X4_50"
 BOARD_TAG_MM = 48.0
 BOARD_TAG_TOLERANCE_MM = 4.0
 
-# Printed grid
-CELL_MM = 60.0
+# Printed grid. The cells measure 58 mm: the board was printed at about 96.7 percent of 60 mm.
+CELL_MM = 58.0
 GRID_CELLS = 3
 
 # Tag on top of the gripper
@@ -100,9 +100,10 @@ GRIPPER_TAG_AMBIGUITY_MM = 8.0
 
 # Board placement in the arm frame of robot/kinematics.py (x forward, y left, mm):
 # centre of the middle cell, and the directions of the board axes.
-# Measured after the first run: board centre 150 mm from the base axis, straight ahead, so the
-# rows are at 90, 150 and 210 mm. scripts/calibrate_kinematics.py can refine this from the camera.
-BOARD_CENTER_ARM_MM = (150.0, 0.0)
+# Measured again with the board printed at about 96.7 percent (58 mm cells): board centre 139 mm
+# from the base axis, straight ahead, so the rows are at 81, 139 and 197 mm.
+# scripts/calibrate_kinematics.py can refine this from the camera.
+BOARD_CENTER_ARM_MM = (139.0, 0.0)
 BOARD_X_IN_ARM = (0.0, -1.0)    # board x (tag 0 -> tag 1) points to the arm's right
 BOARD_Y_IN_ARM = (-1.0, 0.0)    # board y (tag 0 -> tag 2) points toward the base
 
