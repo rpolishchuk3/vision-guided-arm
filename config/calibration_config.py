@@ -12,46 +12,45 @@ TAG_ABOVE_WRIST_MM = TAG_TO_EFFECTOR_MM - TOOL_MM
 
 # Step 2: poses
 
-# Lowest grip point height of any calibration pose. The first run went at least 15 mm lower than
-# planned, so this keeps a margin even if the model is that wrong.
-MIN_POSE_Z_MM = 60.0
+# Lowest grip point height of any calibration pose. The hover-only run with the measured model
+# still went too low, so the poses stay high until the model is corrected.
+MIN_POSE_Z_MM = 100.0
 
-# Poses to measure, as (board x, board y, grip point height, preferred pitch). Board mm: x from
-# tag 0 toward tag 1, y from tag 0 toward tag 2 (toward the base), grid from 0 to 180. Spread
-# over the board, at different heights and pitches, so each joint offset shows up differently.
+# Poses to measure, as (board x, board y, grip point height). Board mm: x from tag 0 toward tag 1,
+# y from tag 0 toward tag 2 (toward the base), grid from 0 to 180. Vary reach and height within
+# the measured PWM ranges and the tilt limit to separate joint offsets from sag.
 FIT_POSES = (
-    (90.0, 90.0, 110.0, -90.0),      # centre, high
-    (30.0, 90.0, 80.0, -90.0),       # middle row, left
-    (150.0, 90.0, 80.0, -90.0),      # middle row, right
-    (60.0, 60.0, 100.0, -80.0),      # between far and middle, left
-    (120.0, 120.0, 100.0, -95.0),    # between middle and near, right
-    (90.0, 150.0, 90.0, -100.0),     # near row, centre
-    (30.0, 150.0, 70.0, -100.0),     # near row, left
-    (150.0, 150.0, 70.0, -100.0),    # near row, right
-    (90.0, 30.0, 70.0, -75.0),       # far row, centre
-    (30.0, 30.0, 65.0, -75.0),       # far row, left
-    (150.0, 30.0, 65.0, -75.0),      # far row, right
-    (90.0, 90.0, 70.0, -70.0),       # centre, low, tilted outward
+    (90.0, 90.0, 130.0),     # centre, high
+    (30.0, 60.0, 130.0),     # between far and middle row, left
+    (150.0, 60.0, 120.0),     # between far and middle row, right
+    (90.0, 30.0, 125.0),     # far row, centre
+    (30.0, 30.0, 100.0),      # far row, left, low: most stretched out
+    (150.0, 30.0, 125.0),    # far row, right, high
+    (30.0, 120.0, 120.0),    # between middle and near row, left
+    (150.0, 120.0, 100.0),    # between middle and near row, right, low
+    (90.0, 90.0, 105.0),      # centre, low
+    (30.0, 90.0, 110.0),      # middle row, left
+    (150.0, 90.0, 125.0),     # middle row, right, high
+    (90.0, 60.0, 100.0),      # between far and middle row, centre, low
 )
 
 # Poses that are not used in the fit, only to check it afterwards
 VALIDATION_POSES = (
-    (60.0, 120.0, 85.0, -90.0),
-    (120.0, 60.0, 85.0, -85.0),
-    (45.0, 90.0, 95.0, -95.0),
-    (135.0, 75.0, 75.0, -90.0),
+    (60.0, 90.0, 130.0),
+    (120.0, 45.0, 110.0),
+    (120.0, 110.0, 120.0),
+    (60.0, 110.0, 105.0),
 )
+
+# The pitch of each pose is chosen as close to straight down as possible while every joint stays
+# inside its measured calibration points. The gripper may lean at most this far from vertical,
+# so the tag still faces the overhead camera.
+MAX_POSE_TILT_DEG = 35.0
 
 # Visiting order: poses are visited from high to low, so a large model error shows up before the
 # arm comes near the board. The next pose is the nearest among those at most this much lower
 # than the highest pose left.
-VISIT_HEIGHT_BAND_MM = 10.0
-
-# When a pose's preferred pitch is out of reach, try pitches up to this far from it
-POSE_PITCH_SEARCH_DEG = 15.0
-
-# Keep the tag facing the overhead camera: the gripper may lean at most this far from straight down
-MAX_POSE_TILT_DEG = 35.0
+VISIT_HEIGHT_BAND_MM = 20.0
 
 # Step 3: measuring
 
@@ -74,6 +73,10 @@ MIN_SAMPLES_PER_POSE = 10
 # Later poses go down to MIN_POSE_Z_MM, so a large error could bring the gripper near the handles.
 STOP_LOW_BY_MM = 25.0
 
+# Hold and ask before going on when the grip point, estimated from the measured tag height and
+# tilt, is lower than this above the table. Above the 20 mm handles with a margin.
+MIN_MEASURED_GRIP_Z_MM = 50.0
+
 # Suggest a bigger wrist tag when the height of the samples scatters more than this on average
 HEIGHT_SPREAD_WARN_MM = 2.0
 
@@ -83,6 +86,10 @@ OUTLIER_MM = 5.0
 # Samples whose height is further than this from the per-pose median are dropped too. Height
 # comes from the apparent tag size, so it scatters more than the position.
 HEIGHT_OUTLIER_MM = 15.0
+
+# Samples whose tag tilt points further than this from the per-pose median direction are dropped.
+# A small tag seen almost face on sometimes gives the mirrored tilt for a frame.
+AXIS_OUTLIER_DEG = 10.0
 
 # Step 4: fitting
 
@@ -94,6 +101,10 @@ HEIGHT_WEIGHT = 0.3
 # the measurements count against the priors below.
 MEASUREMENT_NOISE_MM = 1.5
 
+# Expected error of one averaged gripper pitch from the tag's tilt. Pitch errors are divided by
+# it, the same way position errors are divided by MEASUREMENT_NOISE_MM.
+PITCH_NOISE_DEG = 2.0
+
 # Priors: how far each fitted value is expected to be from the measured model, as one standard
 # deviation. They keep values the data cannot separate (for example the S4 offset and a shift
 # of the board) near the measured model instead of drifting apart. The offset prior is wide
@@ -102,6 +113,10 @@ MEASUREMENT_NOISE_MM = 1.5
 OFFSET_PRIOR_DEG = 30.0
 LINK_PRIOR_MM = 5.0
 BOARD_PRIOR_MM = 10.0
+
+# Prior for sag, in degrees of droop per 100 mm of horizontal reach from the joint to the wrist.
+# 5 allows about 10 degrees at the shoulder with the arm stretched out over the far row.
+SAG_PRIOR_DEG_PER_100MM = 5.0
 
 # Report two fitted values as hard to tell apart when their correlation is above this
 CORRELATION_WARN = 0.95
@@ -120,3 +135,60 @@ CORRECTION_FILE = "kinematic_correction.json"
 
 # Raw measurements, one file per run, relative to the repository root
 DATA_FOLDER = "data/kinematic_calibration"
+
+# Step 6: taught points (scripts/teach_points.py)
+
+# Cartesian jog steps, chosen with keys 1, 2 and 3, and the gripper pitch step used with each
+TEACH_STEPS_MM = (10.0, 5.0, 1.0)
+TEACH_PITCH_STEPS_DEG = (5.0, 2.0, 1.0)
+
+# The jog refuses a pitch further than this from straight down
+TEACH_MAX_TILT_DEG = 45.0
+
+# The jog refuses a step that turns any joint by more than this, which would mean the IK jumped
+# to another branch and the arm would swing instead of stepping
+TEACH_MAX_JOINT_STEP_DEG = 15.0
+
+# Cells to teach, in the suggested order: the corners, the centre, then the edge middles if
+# they are reachable. (row, col) as in vision/board.py.
+TEACH_CELLS = ((0, 0), (0, 2), (2, 0), (2, 2), (1, 1), (1, 0), (0, 1), (2, 1), (1, 2))
+
+# Model height of the grip point when the jog moves above the next cell by itself.
+TEACH_APPROACH_Z_MM = 130.0
+
+# After the space key holds the arm, wait this long for the bridge's reply, which reports the
+# pulses where the joints stopped. The next jog step starts from them.
+TEACH_HOLD_WAIT_S = 0.3
+
+# Fewest taught points the fits accept
+TEACH_MIN_POINTS = 4
+
+# How far the taught point can be from the true one: lining the grip point up over the cell dot
+# by eye, and reading the height with a ruler. They weigh the errors in the fit.
+TEACH_POSITION_NOISE_MM = 2.0
+TEACH_HEIGHT_NOISE_MM = 1.0
+
+# Typed heights outside this range are refused as typing mistakes
+TEACH_HEIGHT_RANGE_MM = (3.0, 120.0)
+
+# Frames of tag 4 averaged at each taught point, and the most frames read to get them
+TEACH_TAG_SAMPLES = 30
+TEACH_TAG_MAX_FRAMES = 150
+
+# Raw taught points, one file per run, relative to the repository root
+TEACH_DATA_FOLDER = "data/teach_points"
+
+# Step 7: sanity checks on a fitted correction
+
+# A fit outside these is physically implausible for this arm: it means the model has a structural
+# error the fit bent the values to absorb. Saving such a fit needs a typed confirmation. The
+# first taught run fitted -80 degrees at the shoulder and -22 degrees per 100 mm of sag, and the
+# corrected model then put the park pose below the table.
+MAX_PLAUSIBLE_OFFSET_DEG = 20.0
+MAX_PLAUSIBLE_SAG_DEG_PER_100MM = 4.0
+MAX_PLAUSIBLE_LINK_CHANGE_MM = 10.0
+
+# Every saved correction is checked at the park pulses before use. A correction that puts any
+# joint or the grip point below the table clearance there is refused. One that moves the park
+# grip point further than this from the uncorrected model gets a warning.
+PARK_MAX_SHIFT_MM = 50.0

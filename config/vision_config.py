@@ -6,7 +6,7 @@ CAMERA_INDEX = 0
 # Default wrist camera index. The viewer can override it with --wrist-camera.
 WRIST_CAMERA_INDEX = 1
 
-# Orange cylinder segmentation in OpenCV HSV (H is 0–179).
+# Orange cylinder segmentation in OpenCV HSV (H is 0 to 179).
 PICKUP_HSV_LOW = (5, 100, 70)
 PICKUP_HSV_HIGH = (25, 255, 255)
 PICKUP_MIN_AREA_PX = 20
@@ -39,6 +39,26 @@ GRIPPER_TAG_MM = 18.0
 # the jaws that the arm positions), along the gripper with the jaws closed on a piece. Tag top
 # 171 mm above the table, middle of the jaw pad contact 12 mm above it.
 TAG_TO_EFFECTOR_MM = 159.0
+
+# The gripper never tilts further than this from straight down. A small tag seen almost face on
+# fits two mirrored tilts about equally well, and the one beyond this angle is rejected.
+MAX_GRIPPER_TILT_DEG = 60.0
+
+# The effector estimate follows the tag's tilt, which is noisy on the small wrist tag: 1 degree
+# moves the effector about 3 mm at TAG_TO_EFFECTOR_MM. The tracker averages the estimates of this
+# many frames while the tag stays still.
+EFFECTOR_SMOOTHING_FRAMES = 10
+
+# The tracker starts a new average when the tag centre moves more than this between frames
+EFFECTOR_RESET_MM = 3.0
+
+# Before scripts/teach_points.py has fitted the effector: True follows the gripper axis from the
+# tag's measured tilt, False hangs the effector straight below the tag.
+EFFECTOR_FOLLOWS_TAG_TILT = True
+
+# Where scripts/teach_points.py saves the effector position in the tag's own axes, fitted from
+# taught points, and whether it follows the tag's tilt. vision/viewer.py uses it when it exists.
+EFFECTOR_CALIBRATION_FILE = "effector_calibration.json"
 
 # Board placement in the arm frame of robot/kinematics.py (x forward, y left, mm):
 # centre of the middle cell, and the directions of the board axes.

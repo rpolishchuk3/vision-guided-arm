@@ -102,9 +102,8 @@ class Arm:
 
     # Step 2: connecting and enabling
 
-    def connect(self, port, correction=None):
-        """Open the port and wait for the bridge handshake, which reports limits and pulses.
-        correction is an optional robot.kinematic_correction.KinematicCorrection for the kinematics."""
+    def connect_controller(self, port):
+        """Read the bridge's limits and pulses for direct servo control."""
 
         self.last_error = None
         self.client.connect(port)
@@ -115,6 +114,11 @@ class Arm:
             return event is not None and event["type"] == "hello"
 
         self._wait_for(hello, cfg.CONNECT_TIMEOUT_S, "the ESP32 handshake")
+
+    def connect(self, port, correction=None):
+        """Connect to the bridge and build the kinematics with the optional correction."""
+
+        self.connect_controller(port)
         if "sync" not in self.client.capabilities:
             raise ArmError("This bridge cannot do synchronized moves. Upload the current firmware.")
 
@@ -213,13 +217,15 @@ class Arm:
             pulses.append(pulse)
         return tuple(pulses)
 
-    def move_joints(self, target):
-        """Synchronized move of S1 to S5 to the target pulses, after checking the path clears the table."""
+    def start_move(self, target):
+        """Check that the path clears the table, then send a synchronized move of S1 to S5 to the
+        target pulses and return at once. Returns False when the arm is already there. Follow
+        with move_finished() until it returns True."""
 
         target = tuple(target)
         start = self.joint_pwm()
         if start == target:
-            return
+            return False
         try:
             self.kinematics.validate_path(start, target)
         except ValueError as exc:
@@ -228,16 +234,53 @@ class Arm:
         self.last_error = None
         if not self.client.move_group(start, target):
             raise ArmError("Could not send the synchronized move.")
+        return True
+
+    def _finish_move(self, event, target):
+        # A failed, held or stopped move raises here
+        self._check_stage("Move", event)
+        if self.joint_pwm() != target:
+            self.hold()
+            raise ArmError("The move finished at {} instead of {}.".format(self.joint_pwm(), target))
+
+    def move_joints(self, target):
+        """Synchronized move of S1 to S5 to the target pulses, after checking the path clears the table."""
+
+        target = tuple(target)
+        if not self.start_move(target):
+            return
 
         def sync_finished(event):
             return event is not None and event["type"] == "sync" and event["stage"] != "moving"
 
         event = self._wait_for(sync_finished, cfg.MOVE_TIMEOUT_S, "the synchronized move")
-        self._check_stage("Move", event)
+        self._finish_move(event, target)
 
-        if self.joint_pwm() != target:
-            self.hold()
-            raise ArmError("The move finished at {} instead of {}.".format(self.joint_pwm(), target))
+    def poll(self):
+        """Read every waiting reply without blocking, so the serial link keeps up while a script
+        does something else. Returns the events read."""
+
+        self.client.poll()
+        handled = []
+        while self.events:
+            event = self.events.popleft()
+            self._handle(event)
+            handled.append(event)
+        return handled
+
+    def move_finished(self, target):
+        """Read waiting replies without blocking. Returns True once the move to target sent by
+        start_move has ended, False while it runs. Raises ArmError if it failed or was held."""
+
+        target = tuple(target)
+        finished = None
+        for event in self.poll():
+            if event["type"] == "sync" and event["stage"] != "moving":
+                finished = event
+        if finished is None:
+            return False
+        self._finish_move(finished, target)
+        return True
 
     def _check_stage(self, what, event):
         stage = event["stage"]
@@ -271,28 +314,44 @@ class Arm:
             return solution
         raise ArmError("No IK solution passed the table check: " + problems[0])
 
-    # Step 4: gripper
+    # Step 4: individual servo moves
 
-    def set_gripper(self, pulse):
-        """Move the gripper to a pulse and wait until it gets there."""
+    def move_servo(self, motor, pulse):
+        """Send one enabled motor a PWM target. The bridge reports commanded PWM.
 
-        if self.pulses[GRIPPER_MOTOR] is None:
-            raise ArmError("The gripper motor is off. Enable it first.")
-        low, high = self.limits(GRIPPER_MOTOR)
+        The caller must check physical clearance for this direct joint move.
+        """
+
+        name = self.motors[motor]["name"]
+        if self.pulses[motor] is None:
+            raise ArmError("Motor {} ({}) is off. Enable it first.".format(motor, name))
+        low, high = self.limits(motor)
         if pulse < low or pulse > high:
-            raise ArmError(firmware_limit_message((low, high)))
-        if self.pulses[GRIPPER_MOTOR] == pulse:
+            if motor == GRIPPER_MOTOR:
+                raise ArmError(firmware_limit_message((low, high)))
+            raise ArmError("Motor {} pulse {} us is outside {}-{} us.".format(motor, pulse, low, high))
+        if self.pulses[motor] == pulse:
             return
-        if not self.client.move(GRIPPER_MOTOR, pulse):
-            raise ArmError("Could not send the gripper move.")
+        self.last_error = None
+        if not self.client.move(motor, pulse):
+            raise ArmError("Could not send the move for motor {}.".format(motor))
 
         # The bridge sends a busy state when the move starts and a final one when it ends
         def arrived(event):
-            if event is None or event["type"] != "state" or int(event["motor"]) != GRIPPER_MOTOR:
+            if event is None:
+                if self.last_error is not None:
+                    raise ArmError(self.last_error)
+                return False
+            if event["type"] != "state" or int(event["motor"]) != motor:
                 return False
             return event["pulse"] == pulse and not event["busy"]
 
-        self._wait_for(arrived, cfg.MOVE_TIMEOUT_S, "the gripper")
+        self._wait_for(arrived, cfg.MOVE_TIMEOUT_S, "motor {} ({})".format(motor, name))
+
+    def set_gripper(self, pulse):
+        """Move the gripper to a pulse and wait until the bridge finishes the move."""
+
+        self.move_servo(GRIPPER_MOTOR, pulse)
 
     def _calibration(self):
         if self.gripper is None:

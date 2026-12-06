@@ -46,10 +46,13 @@ PIECE_RADIUS_MM = 23.0
 # Warn when a piece will hang more than this far off flat at release
 PIECE_TILT_WARN_DEG = 5.0
 
-# SAFETY: added to every grasp and release height until the arm is calibrated. The first real run
-# went at least 15 mm lower than planned and scraped the board. Set to 0 only after
-# scripts/calibrate_kinematics.py has been run and a --hover-only run lands on the cell centres.
-DESCENT_SAFETY_OFFSET_MM = 40.0
+# SAFETY: added to every grasp, release and hover height until the arm is calibrated. The first
+# real run scraped the board, and a --hover-only run with 40 mm was still too low. Set to 0 only
+# after scripts/teach_points.py (or calibrate_kinematics.py) has been run and a --hover-only run
+# lands on the cell centres.
+# TEMPORARY margin from the runs with the old geometry. Verify the real approach height with
+# the corrected geometry and joint angles before reducing it.
+DESCENT_SAFETY_OFFSET_MM = 100.0
 
 # Every descent is at least this long. When the safety offset lifts the grasp close to the hover
 # height, the hover point is raised instead so the final approach is still a vertical descent.
@@ -57,13 +60,15 @@ MIN_DESCENT_MM = 15.0
 
 # Step 3: heights for moving around
 
-# Preferred hover height above a cell, where every descent starts and every lift ends.
-# While carrying, the piece bottom hangs GRASP_Z_MM below the grip point, so at 55 mm it is
-# 42 mm above the table and 22 mm above the other handles.
+# Preferred hover height above a cell, where every descent with a fixed pitch starts and every
+# lift ends. DESCENT_SAFETY_OFFSET_MM is added to it by the planner. While carrying, the piece
+# bottom hangs GRASP_Z_MM below the grip point, so at 55 mm it is 42 mm above the table.
 HOVER_Z_MM = 55.0
 
-# Lowest hover height the planner may fall back to when HOVER_Z_MM is out of reach
-HOVER_Z_MIN_MM = 45.0
+# Lowest hover height the planner may fall back to before tilting the gripper, also raised by
+# DESCENT_SAFETY_OFFSET_MM. The staged transit reaches the hover point straight down, so a low
+# hover only shortens the fixed-pitch part of the descent. It keeps at least MIN_DESCENT_MM.
+HOVER_Z_MIN_MM = 30.0
 
 # How much the planner lowers the hover height per attempt
 HOVER_Z_STEP_MM = 5.0
@@ -79,10 +84,28 @@ TRANSIT_MIN_Z_MM = HANDLE_TOP_MM + GRASP_Z_MM + TRANSIT_MARGIN_MM
 # hang over the cell edges
 BOARD_KEEPOUT_MARGIN_MM = 30.0
 
-# Pose to wait in above the board centre, between moves and before parking. Board centre in
-# board mm is (90, 90). READY_Z_MM must be reachable straight down above the centre cell.
+# Pose to wait in above the board centre, between moves and before parking. At 120 mm with the
+# measured 166 mm tool, a -60 degree pitch keeps the wrist inside its measured PWM range.
 READY_BOARD_MM = (90.0, 90.0)
-READY_Z_MM = 100.0
+READY_Z_MM = 120.0
+READY_PITCH_DEG = -60.0
+
+# Staged transit: every move between two points rises straight up to the travel height, crosses
+# at that height, and comes straight down. Never sideways near the board.
+TRAVEL_Z_MM = 150.0
+
+# When the whole path does not fit at TRAVEL_Z_MM, the travel height is lowered by this much per
+# attempt, but never below the start, the target or TRANSIT_MIN_Z_MM
+TRAVEL_Z_STEP_MM = 5.0
+
+# Straight down only reaches about 120 mm above the middle row, so at the travel height the
+# gripper may tilt up to this far from vertical. It turns gradually during the rise and descent.
+TRAVEL_MAX_TILT_DEG = 45.0
+
+# Length of one Cartesian step of a transit, and the largest pitch or roll change per step.
+# Each step is one synchronized joint move, short enough that it cannot dip noticeably.
+TRANSIT_STEP_MM = 10.0
+TRANSIT_ANGLE_STEP_DEG = 5.0
 
 # Step 4: gripper orientation
 

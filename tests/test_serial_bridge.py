@@ -136,6 +136,16 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(done - settling, 1000)
         self.assertEqual(disabled, [(done, i) for i in range(1, 7)])
 
+    def test_gripper_reports_and_enforces_its_pwm_limits(self):
+        # The calibrated gripper range is 1200 to 2100 us, so 1199 and 2101 are refused
+        commands = [(40, 'joint 6'), (120, 'off 6'), (140, 'enable 6 1199'),
+                    (160, 'enable 6 1200'), (180, 'off 6'), (200, 'enable 6 2100'),
+                    (220, 'move 6 2101')]
+        frames, writes, _, _ = simulate(commands)
+        self.assertIn((40, ['j', 6, 1200, 2100, 1900, 1900]), frames)
+        self.assertEqual([time for time, frame in frames if frame[0] == 'e'], [140, 220])
+        self.assertEqual(writes, [(160, 6, 1200), (200, 6, 2100)])
+
 
 if __name__ == '__main__':
     unittest.main()

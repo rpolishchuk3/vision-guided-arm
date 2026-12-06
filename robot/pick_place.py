@@ -6,6 +6,11 @@ A plan is a list of steps worked out entirely before anything moves:
     hover above the piece, descend in short vertical steps, grip, lift the same way,
     hover above the target, descend, release, lift, back to the ready pose.
 
+Every move from one of those points to the next is a staged transit: the grip point rises
+straight up to the travel height, crosses at that height and comes straight down, in short
+Cartesian steps with IK at each one. The firmware interpolates joints, which would make one long
+move dip in the middle, so the arm never moves sideways near the board.
+
 Every descent ends with the same straight-down motion from the hover point, so backlash in the
 joints is always taken up in the same direction. The pitch and roll stay fixed within each
 descent. The gripper points straight down when the arm can reach that, and tilts only as far as
@@ -25,7 +30,7 @@ import numpy as np
 from config import geometry_config as geom
 from config import motion_config as cfg
 from robot.joint_calibration import load_calibrations
-from robot.kinematics import ArmKinematics
+from robot.kinematics import ArmKinematics, IKSolution
 from vision import board as board_geometry
 
 
@@ -46,7 +51,10 @@ class Waypoint:
     pitch_deg: float
     roll_deg: float
     pwm: tuple              # S1 to S5 pulses that reach it
-    vertical: bool          # part of a descent or lift, which may go below the transit height
+    vertical: bool          # part of a descent or lift at a cell, which may go below the transit height
+    stage: str = "pose"     # "rise", "travel" or "lower" inside a transit, "column" in a descent or
+                            # lift, "pose" at the end of a transit (ready or hover)
+    angles_deg: tuple = None  # planned kinematic angles S1 to S5, for checking with a level
 
 
 @dataclass(frozen=True)
@@ -258,9 +266,11 @@ def plan_column(kinematics, x, y, current_angles, bottom_z_for):
     Tries straight down first and tilts only when needed. For each pitch and roll, the hover
     height is lowered toward HOVER_Z_MIN_MM before trying the next one."""
 
+    # The safety offset lifts the hover heights along with the grasp and release
     hover_heights = []
-    hover = cfg.HOVER_Z_MM
-    while hover >= cfg.HOVER_Z_MIN_MM - 1e-9:
+    hover = cfg.HOVER_Z_MM + cfg.DESCENT_SAFETY_OFFSET_MM
+    lowest_hover = cfg.HOVER_Z_MIN_MM + cfg.DESCENT_SAFETY_OFFSET_MM
+    while hover >= lowest_hover - 1e-9:
         hover_heights.append(hover)
         hover = hover - cfg.HOVER_Z_STEP_MM
 
@@ -323,6 +333,178 @@ def check_transit(kinematics, start_pwm, target_pwm, label):
                 label, z, cfg.TRANSIT_MIN_Z_MM))
 
 
+def interpolate(start, end, fraction):
+    return start + (end - start) * fraction
+
+
+def step_count(distance, step):
+    """How many equal steps no longer than step cover distance. At least 1 for any movement."""
+    if distance <= 1e-9:
+        return 0
+    return int(math.ceil(distance / step - 1e-9))
+
+
+def inside_calibration(kinematics, pwm):
+    """True when every pulse lies between the measured points of its joint's calibration."""
+
+    for index, pulse in enumerate(pwm):
+        if kinematics.axes[index].calibration.is_extrapolated(pulse):
+            return False
+    return True
+
+
+def travel_pitch(kinematics, x, y, z, preferred, roll, current_angles):
+    """Pitch for the grip point at (x, y, z), never more than TRAVEL_MAX_TILT_DEG from vertical.
+    The pitch closest to preferred that keeps every joint inside its measured calibration points
+    wins, because extrapolated angles are the least trustworthy. Without one, the closest
+    reachable pitch. Returns (pitch, IKSolution) or None."""
+
+    reachable = None
+    count = int(round(2 * cfg.TRAVEL_MAX_TILT_DEG / cfg.TILT_STEP_DEG))
+    for index in range(count + 1):
+        offset = index * cfg.TILT_STEP_DEG
+        for pitch in (preferred + offset, preferred - offset):
+            if tilt_deg(pitch) > cfg.TRAVEL_MAX_TILT_DEG + 1e-9:
+                continue
+            solution = solve_pose(kinematics, x, y, z, pitch, roll, current_angles)
+            if solution is None:
+                continue
+            if inside_calibration(kinematics, solution.pwm):
+                return pitch, solution
+            if reachable is None:
+                reachable = (pitch, solution)
+    return reachable
+
+
+def travel_heights(lowest):
+    """Travel heights to try, from TRAVEL_Z_MM down to lowest. Just lowest when it is higher."""
+
+    if lowest >= cfg.TRAVEL_Z_MM:
+        return [lowest]
+    heights = []
+    height = cfg.TRAVEL_Z_MM
+    while height > lowest + 1e-9:
+        heights.append(height)
+        height = height - cfg.TRAVEL_Z_STEP_MM
+    heights.append(lowest)
+    return heights
+
+
+def transit_targets(start, target, travel_z, top_start_pitch, top_target_pitch):
+    """Cartesian points of a staged transit, each (stage, x, y, z, pitch, roll), not including
+    the start. start and target are (x, y, z, pitch, roll). The rise and descent are vertical.
+    The crossing interpolates radius and base angle, so it bends around the base axis instead of
+    cutting close to it. Pitch and roll change gradually along the way."""
+
+    x0, y0, z0, pitch0, roll0 = start
+    x1, y1, z1, pitch1, roll1 = target
+    points = []
+
+    # Step 1: straight up (or down, when starting above the travel height) to the travel height
+    count = max(step_count(abs(travel_z - z0), cfg.TRANSIT_STEP_MM),
+                step_count(abs(top_start_pitch - pitch0), cfg.TRANSIT_ANGLE_STEP_DEG))
+    for index in range(1, count + 1):
+        fraction = index / count
+        points.append(("rise", x0, y0, interpolate(z0, travel_z, fraction),
+                       interpolate(pitch0, top_start_pitch, fraction), roll0))
+
+    # Step 2: across at the travel height, in polar coordinates around the base axis
+    radius0 = math.sqrt(x0**2 + y0**2)
+    radius1 = math.sqrt(x1**2 + y1**2)
+    yaw0 = math.atan2(y0, x0)
+    turn = math.remainder(math.atan2(y1, x1) - yaw0, 2 * math.pi)
+    mean_radius = (radius0 + radius1) / 2
+    length = math.sqrt((radius1 - radius0)**2 + (mean_radius * turn)**2)
+    count = max(step_count(length, cfg.TRANSIT_STEP_MM),
+                step_count(abs(top_target_pitch - top_start_pitch), cfg.TRANSIT_ANGLE_STEP_DEG),
+                step_count(abs(roll1 - roll0), cfg.TRANSIT_ANGLE_STEP_DEG))
+    for index in range(1, count + 1):
+        fraction = index / count
+        radius = interpolate(radius0, radius1, fraction)
+        yaw = yaw0 + turn * fraction
+        points.append(("travel", radius * math.cos(yaw), radius * math.sin(yaw), travel_z,
+                       interpolate(top_start_pitch, top_target_pitch, fraction), interpolate(roll0, roll1, fraction)))
+
+    # Step 3: straight down to the target, turning to its pitch
+    count = max(step_count(abs(travel_z - z1), cfg.TRANSIT_STEP_MM),
+                step_count(abs(pitch1 - top_target_pitch), cfg.TRANSIT_ANGLE_STEP_DEG))
+    for index in range(1, count + 1):
+        fraction = index / count
+        points.append(("lower", x1, y1, interpolate(travel_z, z1, fraction),
+                       interpolate(top_target_pitch, pitch1, fraction), roll1))
+    return points
+
+
+def transit_at(kinematics, start_pwm, target_xyz, target_pitch, target_solution, label, travel_z):
+    """Waypoints of a staged transit at one travel height, every move checked. Raises PlanError."""
+
+    start_angles = kinematics.pwm_to_angles(start_pwm)
+    start_pose = kinematics.forward_pwm(start_pwm)
+    start = (start_pose.tcp[0], start_pose.tcp[1], start_pose.tcp[2], start_pose.pitch_deg, start_angles[4])
+    target_roll = target_solution.angles_deg[4]
+    target = (target_xyz[0], target_xyz[1], target_xyz[2], target_pitch, target_roll)
+
+    # The pitch each end needs at the travel height
+    top_start = travel_pitch(kinematics, start[0], start[1], travel_z, start[3], start[4], start_angles)
+    top_target = travel_pitch(kinematics, target[0], target[1], travel_z, target_pitch, target_roll,
+                              target_solution.angles_deg)
+    if top_start is None or top_target is None:
+        raise PlanError("{}: the travel height {:.0f} mm is out of reach.".format(label, travel_z))
+
+    points = transit_targets(start, target, travel_z, top_start[0], top_target[0])
+    waypoints = []
+    previous_pwm = tuple(start_pwm)
+    angles = start_angles
+    for index, point in enumerate(points):
+        stage, x, y, z, pitch, roll = point
+        last = index == len(points) - 1
+        if last:
+            # End exactly on the solution the caller planned, so a descent can continue from it
+            solution = target_solution
+            stage = "pose"
+        else:
+            solution = solve_pose(kinematics, x, y, z, pitch, roll, angles)
+            if solution is None:
+                raise PlanError("{}: no IK at ({:.0f}, {:.0f}, {:.0f}) mm, pitch {:.0f}.".format(
+                    label, x, y, z, pitch))
+
+        if stage == "travel":
+            # Crossing: the table, and the transit height over the board
+            check_transit(kinematics, previous_pwm, solution.pwm, label)
+        else:
+            # Rising and lowering are vertical, so they only need the table check
+            try:
+                kinematics.validate_path(previous_pwm, solution.pwm)
+            except ValueError as exc:
+                raise PlanError("{}: {}".format(label, exc)) from exc
+
+        if last:
+            step_label = label
+        else:
+            step_label = "{} toward {}".format(stage, label)
+        waypoints.append(Waypoint(step_label, (x, y, z), pitch, roll, solution.pwm, False, stage,
+                                  solution.angles_deg))
+        previous_pwm = solution.pwm
+        angles = solution.angles_deg
+    return waypoints
+
+
+def plan_transit(kinematics, start_pwm, target_xyz, target_pitch, target_solution, label):
+    """Staged transit from start_pwm to target_solution, which reaches target_xyz at target_pitch.
+    Tries TRAVEL_Z_MM first and lower travel heights after. Returns the waypoints or raises PlanError."""
+
+    start_z = kinematics.forward_pwm(start_pwm).tcp[2]
+    lowest = max(start_z, target_xyz[2], cfg.TRANSIT_MIN_Z_MM)
+    problem = None
+    for travel_z in travel_heights(lowest):
+        try:
+            return transit_at(kinematics, start_pwm, target_xyz, target_pitch, target_solution, label, travel_z)
+        except PlanError as exc:
+            if problem is None:
+                problem = exc
+    raise PlanError("No staged path to {}. At the highest travel height: {}".format(label, problem))
+
+
 def pose_warnings(kinematics, waypoint):
     """Things the person supporting the arm should watch for at this pose. Not errors.
     Returns a list of (key, badness, message). A larger badness is worse, so a plan can keep
@@ -376,8 +558,22 @@ class _Planner:
     def angles(self):
         return self.kinematics.pwm_to_angles(self.pwm)
 
+    def append(self, waypoint):
+        """Add a waypoint whose move has already been checked."""
+
+        self.plan.steps.append(waypoint)
+        for key, badness, message in pose_warnings(self.kinematics, waypoint):
+            # Keep only the worst warning for each label and joint
+            previous = self.worst_warnings.get(key)
+            if previous is None or badness > previous[0]:
+                self.worst_warnings[key] = (badness, message)
+        self.pwm = waypoint.pwm
+
     def add_move(self, label, xyz, pitch, roll, solution, vertical):
-        waypoint = Waypoint(label, tuple(xyz), pitch, roll, solution.pwm, vertical)
+        """One direct move. Only descents and lifts at a cell use this. Everything else goes
+        through add_transit."""
+
+        waypoint = Waypoint(label, tuple(xyz), pitch, roll, solution.pwm, vertical, "column", solution.angles_deg)
         if vertical:
             # Descents and lifts only need the table check. They go below the transit height on purpose.
             try:
@@ -386,14 +582,13 @@ class _Planner:
                 raise PlanError("{}: {}".format(label, exc)) from exc
         else:
             check_transit(self.kinematics, self.pwm, solution.pwm, label)
+        self.append(waypoint)
 
-        self.plan.steps.append(waypoint)
-        for key, badness, message in pose_warnings(self.kinematics, waypoint):
-            # Keep only the worst warning for each label and joint
-            previous = self.worst_warnings.get(key)
-            if previous is None or badness > previous[0]:
-                self.worst_warnings[key] = (badness, message)
-        self.pwm = solution.pwm
+    def add_transit(self, label, xyz, pitch, solution):
+        """Staged transit from the current pose to solution, which reaches xyz at pitch."""
+
+        for waypoint in plan_transit(self.kinematics, self.pwm, xyz, pitch, solution, label):
+            self.append(waypoint)
 
     def add_gripper(self, label, action):
         self.plan.steps.append(GripperStep(label, action))
@@ -401,13 +596,12 @@ class _Planner:
     def add_ready(self):
         x, y = board_geometry.board_to_arm(cfg.READY_BOARD_MM[0], cfg.READY_BOARD_MM[1])
 
-        # Straight down, so the current roll is kept and S5 does not move
-        solution = solve_pose(self.kinematics, x, y, cfg.READY_Z_MM, cfg.PREFERRED_PITCH_DEG, None, self.angles())
+        # The current roll is kept, so S5 does not move
+        solution = solve_pose(self.kinematics, x, y, cfg.READY_Z_MM, cfg.READY_PITCH_DEG, None, self.angles())
         if solution is None:
-            raise PlanError("The ready pose ({:.0f}, {:.0f}, {:.0f}) mm is out of reach. Lower READY_Z_MM.".format(
-                x, y, cfg.READY_Z_MM))
-        self.add_move("ready above the board", (x, y, cfg.READY_Z_MM), cfg.PREFERRED_PITCH_DEG,
-                      solution.angles_deg[4], solution, False)
+            raise PlanError("The ready pose ({:.0f}, {:.0f}, {:.0f}) mm at pitch {:.0f} is out of reach. Change "
+                            "READY_Z_MM or READY_PITCH_DEG.".format(x, y, cfg.READY_Z_MM, cfg.READY_PITCH_DEG))
+        self.add_transit("ready above the board", (x, y, cfg.READY_Z_MM), cfg.READY_PITCH_DEG, solution)
 
     def add_visit(self, name, x, y, bottom_z_for, action):
         """Hover above (x, y), descend, run the gripper action, and lift back up.
@@ -417,7 +611,7 @@ class _Planner:
 
         hover_z, hover_solution = column[0]
         roll = hover_solution.angles_deg[4]
-        self.add_move("hover above " + name, (x, y, hover_z), pitch, roll, hover_solution, False)
+        self.add_transit("hover above " + name, (x, y, hover_z), pitch, hover_solution)
 
         # Down in short vertical steps
         for z, solution in column[1:]:
@@ -489,9 +683,9 @@ def plan_pick_place(kinematics, start_pwm, pick_xy, place_xy):
 
 
 def hover_only(plan):
-    """The same plan without descents, lifts or gripper actions: ready, hover above the piece, hover
-    above the target, ready. Each lift ends on its hover pose, so every remaining move is one the
-    full plan already checked."""
+    """The same plan without descents, lifts or gripper actions: the transits to ready, above the
+    piece, above the target and back to ready. Each lift ends on its hover pose, where the next
+    transit starts, so every remaining move is one the full plan already checked."""
 
     trimmed = Plan(warnings=list(plan.warnings), grasp_z=plan.grasp_z, place_z=plan.place_z,
                    piece_tilt_deg=plan.piece_tilt_deg, safety_offset_mm=plan.safety_offset_mm)
@@ -504,15 +698,76 @@ def hover_only(plan):
     return trimmed
 
 
+def plan_park_return(kinematics, start_pwm):
+    """Staged transit from start_pwm back to the exact park pulses, so the firmware park that
+    follows hardly moves. Returns a Plan or raises PlanError."""
+
+    park = park_pwm()
+    angles = kinematics.pwm_to_angles(park)
+    pose = kinematics.forward_pwm(park)
+    solution = IKSolution(angles, park, "park")
+    plan = Plan()
+    plan.steps = plan_transit(kinematics, start_pwm, pose.tcp, pose.pitch_deg, solution, "above the park pose")
+    return plan
+
+
+def link_level(angle):
+    """How a phone level on a link reads, for a link at angle degrees above horizontal, pointing
+    away from the base when the angle is between -90 and 90."""
+
+    angle = math.remainder(angle, 360.0)
+    if angle >= 0:
+        side = "up"
+    else:
+        side = "down"
+    if abs(angle) <= 90.0:
+        return "{:.1f} deg {}, outer end away from the base".format(abs(angle), side)
+    return "{:.1f} deg {}, outer end toward the base".format(180.0 - abs(angle), side)
+
+
+def level_text(angles):
+    """Planned link angles to check with a phone level: upper arm and forearm from horizontal
+    (along the line between their joint axes), gripper from vertical."""
+
+    upper = angles[1]
+    forearm = angles[1] + angles[2]
+    pitch = angles[1] + angles[2] + angles[3]
+    tilt = math.remainder(pitch + 90.0, 360.0)
+    if abs(tilt) < 0.05:
+        gripper = "vertical"
+    elif tilt > 0:
+        gripper = "{:.1f} deg from vertical, tip away from the base".format(tilt)
+    else:
+        gripper = "{:.1f} deg from vertical, tip toward the base".format(-tilt)
+    return "level: upper arm {} | forearm {} | gripper {}".format(link_level(upper), link_level(forearm), gripper)
+
+
 def describe_waypoint(waypoint):
-    """One line with everything the person confirming a move needs to see."""
+    """Everything the person confirming a move needs to see: the target, the pulses, and on a
+    second line the link angles to check with a level."""
 
     pulses = ""
     for index, pulse in enumerate(waypoint.pwm):
         pulses = pulses + " S{}={}".format(index + 1, pulse)
     x, y, z = waypoint.xyz
-    return "{}: x {:.1f}  y {:.1f}  z {:.1f} mm | pitch {:.1f}  roll {:.1f} deg |{}".format(
+    text = "{}: x {:.1f}  y {:.1f}  z {:.1f} mm | pitch {:.1f}  roll {:.1f} deg |{}".format(
         waypoint.label, x, y, z, waypoint.pitch_deg, waypoint.roll_deg, pulses)
+    if waypoint.angles_deg is not None:
+        text = text + "\n        " + level_text(waypoint.angles_deg)
+    return text
+
+
+def step_groups(steps):
+    """Consecutive steps with the same label, as lists. A transit has many short steps that
+    share a label, so a plan can be shown and confirmed one group at a time."""
+
+    groups = []
+    for step in steps:
+        if groups and groups[-1][-1].label == step.label:
+            groups[-1].append(step)
+        else:
+            groups.append([step])
+    return groups
 
 
 def execute(arm, plan, confirm=None):

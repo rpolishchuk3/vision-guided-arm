@@ -3,9 +3,12 @@
 import math
 import time
 
+import numpy as np
+
 from config import vision_config as cfg
 from vision import board as board_geometry
-from vision.camera import estimate_camera, locate_effector, locate_effector_at_height
+from vision.camera import (default_effector_calibration, effector_from_point, effector_point_board, estimate_camera,
+                           locate_effector_at_height, tag_pose_board)
 from vision.markers import board_tags_only, create_detector, detect_tags
 
 
@@ -13,8 +16,16 @@ class BoardTracker:
     """Call update() with every camera frame. When the arm hides the board tags, the last good
     position is kept, since the board does not move while the arm works."""
 
-    def __init__(self, layout):
+    def __init__(self, layout, effector_calibration=None):
         self.layout = layout
+        # Where the effector is relative to the gripper tag, the default along the gripper when
+        # scripts/teach_points.py has not fitted it
+        if effector_calibration is None:
+            effector_calibration = default_effector_calibration()
+        self.effector_calibration = effector_calibration
+        self.camera_model = None        # camera pose from the last good board frame
+        self.effector_points = []       # recent effector estimates in board axes, for averaging
+        self.last_tag_center = None     # gripper tag centre in the previous frame, board axes
         self.detector = create_detector()
         self.homography = None          # pixels -> board mm
         self.board_tags = None          # board tags of the last good frame
@@ -37,18 +48,22 @@ class BoardTracker:
 
         if result is None:
             self.status = self.holding_message(len(board_tags))
+            self.update_effector()
             return tags
 
         homography, error, used_ids = result
         if error > cfg.MAX_REPROJECTION_PX:
             self.status = "Rejected fit (error {:.1f} px), {}".format(error, self.holding_message(len(board_tags)))
+            self.update_effector()
             return tags
 
         self.report_board_move(homography)
 
         self.homography = homography
         self.board_tags = board_tags
+        self.camera_model = estimate_camera(board_tags, self.layout, self.frame_size[0], self.frame_size[1])
         self.last_update_time = time.time()
+        self.update_effector()
 
         used_ids.sort()
         id_text = ""
@@ -80,18 +95,44 @@ class BoardTracker:
 
     def camera(self):
         """Camera position from the last good board frame, or None."""
-        if self.board_tags is None:
-            return None
-        return estimate_camera(self.board_tags, self.layout, self.frame_size[0], self.frame_size[1])
+        return self.camera_model
+
+    def update_effector(self):
+        """Add this frame's effector estimate to the running average. The average starts again
+        when the tag is lost or jumps, so it only smooths the noise of a still or slow tag."""
+
+        camera = self.camera_model
+        pose = None
+        if self.gripper_tag is not None and camera is not None:
+            pose = tag_pose_board(camera, self.gripper_tag)
+        if pose is None:
+            self.effector_points = []
+            self.last_tag_center = None
+            return
+
+        center, rotation = pose
+        if self.last_tag_center is not None:
+            difference = center - self.last_tag_center
+            moved = math.sqrt(float(difference[0][0])**2 + float(difference[1][0])**2 + float(difference[2][0])**2)
+            if moved > cfg.EFFECTOR_RESET_MM:
+                self.effector_points = []
+        self.last_tag_center = center
+
+        self.effector_points.append(effector_point_board(camera.up_sign, center, rotation, self.effector_calibration))
+        if len(self.effector_points) > cfg.EFFECTOR_SMOOTHING_FRAMES:
+            self.effector_points.pop(0)
 
     def effector(self, *, height_mm=None):
-        """Effector seen in the latest frame (vision.camera.Effector), or None."""
-        if self.gripper_tag is None:
-            return None
+        """Effector seen in the latest frame (vision.camera.Effector), or None when the tag is not
+        in this frame. Without height_mm it is averaged over the last few frames. With height_mm,
+        the wrist camera's height, the tag ray is intersected at that height instead."""
 
-        camera = self.camera()
-        if camera is None:
-            return None
         if height_mm is not None:
-            return locate_effector_at_height(camera, self.gripper_tag, height_mm)
-        return locate_effector(camera, self.gripper_tag)
+            # The wrist camera gives the height, so only the tag centre ray is needed
+            if self.gripper_tag is None or self.camera_model is None:
+                return None
+            return locate_effector_at_height(self.camera_model, self.gripper_tag, height_mm)
+        if len(self.effector_points) == 0:
+            return None
+        average = np.mean(np.array(self.effector_points), axis=0)
+        return effector_from_point(self.camera_model, average)

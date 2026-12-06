@@ -2,9 +2,10 @@
 
 The poses come from config/calibration_config.py in board mm. Each is solved with the same IK
 checks as pick-and-place (table clearance, elbow not straight), keeping the current wrist roll so
-S5 never moves. The visiting order starts at the first pose (high above the centre) and then
-goes from high to low, nearest first. Every move gets the same table and transit checks as
-pick-and-place. A move that fails them goes through the ready pose above the board instead.
+S5 never moves. The pitch is as close to straight down as possible with every joint inside its
+measured calibration points. The visiting order starts at the first pose (high above the centre)
+and then goes from high to low, nearest first. Every move between poses is a staged transit:
+straight up to the travel height, across, straight down.
 """
 
 from dataclasses import dataclass
@@ -12,7 +13,7 @@ import math
 
 from config import calibration_config as cal
 from config import motion_config as motion
-from robot.pick_place import PlanError, _Planner, solve_pose
+from robot.pick_place import PlanError, _Planner, inside_calibration, solve_pose
 from vision import board as board_geometry
 
 
@@ -20,12 +21,11 @@ from vision import board as board_geometry
 class CalibrationPose:
     label: str
     board_xyz: tuple        # board x, board y (mm), grip point height above the table (mm)
-    pitch_deg: float        # preferred pitch
     validation: bool        # True for poses that only check the fit
 
 
 def make_poses(specs, validation):
-    """CalibrationPose list from config tuples (board x, board y, height, pitch)."""
+    """CalibrationPose list from config tuples (board x, board y, height)."""
 
     if validation:
         prefix = "check pose"
@@ -35,7 +35,7 @@ def make_poses(specs, validation):
     poses = []
     for number, spec in enumerate(specs, 1):
         label = "{} {}/{}".format(prefix, number, len(specs))
-        poses.append(CalibrationPose(label, (spec[0], spec[1], spec[2]), spec[3], validation))
+        poses.append(CalibrationPose(label, (spec[0], spec[1], spec[2]), validation))
     return poses
 
 
@@ -48,20 +48,16 @@ def check_heights(poses):
                 pose.label, pose.board_xyz[2], cal.MIN_POSE_Z_MM))
 
 
-def pose_pitches(preferred):
-    """Pitches to try for a pose: the preferred one, then further and further away from it, up to
-    POSE_PITCH_SEARCH_DEG, never leaning more than MAX_POSE_TILT_DEG from straight down."""
+def pose_pitches():
+    """Pitches to try: straight down first, then leaning further and further both ways, up to
+    MAX_POSE_TILT_DEG from vertical."""
 
-    pitches = []
-    count = int(round(cal.POSE_PITCH_SEARCH_DEG / motion.TILT_STEP_DEG))
-    for index in range(count + 1):
+    pitches = [motion.PREFERRED_PITCH_DEG]
+    count = int(round(cal.MAX_POSE_TILT_DEG / motion.TILT_STEP_DEG))
+    for index in range(1, count + 1):
         offset = index * motion.TILT_STEP_DEG
-        for pitch in (preferred + offset, preferred - offset):
-            tilt = abs(pitch - motion.PREFERRED_PITCH_DEG)
-            if tilt > cal.MAX_POSE_TILT_DEG + 1e-9:
-                continue
-            if pitch not in pitches:
-                pitches.append(pitch)
+        pitches.append(motion.PREFERRED_PITCH_DEG + offset)
+        pitches.append(motion.PREFERRED_PITCH_DEG - offset)
     return pitches
 
 
@@ -73,14 +69,21 @@ def arm_target(pose):
 
 
 def solve_calibration_pose(kinematics, pose, current_angles):
-    """(pitch, IKSolution) for a pose, keeping the current roll, or None if out of reach."""
+    """(pitch, IKSolution) for a pose, keeping the current roll, or None if out of reach. The
+    first pitch whose pulses stay inside every joint's measured calibration wins, because a fit
+    on extrapolated angles would partly fit the extrapolation. Without one, the first reachable."""
 
     x, y, z = arm_target(pose)
-    for pitch in pose_pitches(pose.pitch_deg):
+    reachable = None
+    for pitch in pose_pitches():
         solution = solve_pose(kinematics, x, y, z, pitch, None, current_angles)
-        if solution is not None:
+        if solution is None:
+            continue
+        if inside_calibration(kinematics, solution.pwm):
             return pitch, solution
-    return None
+        if reachable is None:
+            reachable = (pitch, solution)
+    return reachable
 
 
 def visiting_order(poses):
@@ -117,8 +120,9 @@ def visiting_order(poses):
 
 
 def plan_calibration(kinematics, start_pwm, poses):
-    """Plan: ready pose, every pose in visiting order, ready pose. Returns (Plan, {label: pose})
-    where the dictionary names the plan steps at which to measure. Raises PlanError."""
+    """Plan: ready pose, every pose in visiting order, ready pose, all by staged transits.
+    Returns (Plan, {label: pose}) where the dictionary names the plan steps at which to measure.
+    Raises PlanError."""
 
     check_heights(poses)
     planner = _Planner(kinematics, start_pwm)
@@ -128,21 +132,12 @@ def plan_calibration(kinematics, start_pwm, poses):
     for pose in visiting_order(poses):
         found = solve_calibration_pose(kinematics, pose, planner.angles())
         if found is None:
-            raise PlanError("{} at board ({:.0f}, {:.0f}) mm, height {:.0f} mm, is out of reach with the "
-                            "allowed pitches. Change it in config/calibration_config.py.".format(
-                                pose.label, pose.board_xyz[0], pose.board_xyz[1], pose.board_xyz[2]))
+            raise PlanError("{} at board ({:.0f}, {:.0f}) mm, height {:.0f} mm, is out of reach within {:.0f} "
+                            "degrees of vertical. Change it in config/calibration_config.py.".format(
+                                pose.label, pose.board_xyz[0], pose.board_xyz[1], pose.board_xyz[2],
+                                cal.MAX_POSE_TILT_DEG))
         pitch, solution = found
-        target = arm_target(pose)
-        try:
-            planner.add_move(pose.label, target, pitch, solution.angles_deg[4], solution, False)
-        except PlanError:
-            # The direct move fails the checks, so go up to the ready pose first and solve again from there
-            planner.add_ready()
-            found = solve_calibration_pose(kinematics, pose, planner.angles())
-            if found is None:
-                raise
-            pitch, solution = found
-            planner.add_move(pose.label, target, pitch, solution.angles_deg[4], solution, False)
+        planner.add_transit(pose.label, arm_target(pose), pitch, solution)
         measured[pose.label] = pose
 
     planner.add_ready()

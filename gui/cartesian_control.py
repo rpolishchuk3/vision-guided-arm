@@ -4,7 +4,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from config.geometry_config import JOINTS, TABLE_CLEARANCE_MM
-from robot.kinematic_correction import load_kinematic_correction
+from robot.kinematic_correction import saved_correction_or_none
 from robot.kinematics import ArmKinematics
 
 
@@ -12,6 +12,8 @@ class CartesianControl(ttk.LabelFrame):
     def __init__(self, parent, app):
         super().__init__(parent, text='Cartesian Control', padding=8)
         self.app = app
+        # Correction warnings already printed, so a rebuilt model does not repeat them
+        self.correction_messages = set()
         self.solution = None
         self.preview_start = None
         self.estimate = tk.StringVar(value='Current estimate unavailable. Connect to load joint limits.')
@@ -41,11 +43,16 @@ class CartesianControl(ttk.LabelFrame):
         self.move_button.config(state='disabled')
         self.result.set('Calculate IK to preview the target.')
 
+    def say_once(self, message):
+        if message not in self.correction_messages:
+            self.correction_messages.add(message)
+            print(message)
+
     def model(self):
-        # Use the camera calibration from scripts/calibrate_kinematics.py when it has been saved
+        # Use the saved kinematic correction only if it passes the park pose check
         return ArmKinematics(self.app.calibrations,
                              {i: (self.app.rows[i]['lo'], self.app.rows[i]['hi']) for i in JOINTS},
-                             load_kinematic_correction())
+                             saved_correction_or_none(self.say_once))
 
     def settled_pwm(self):
         if not self.app.ready or self.app.motion_locked:
