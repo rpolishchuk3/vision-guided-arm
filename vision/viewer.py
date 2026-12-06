@@ -1,8 +1,8 @@
 """Camera window for the board: one-time setup, and live tracking with the effector cross.
 
     python vision/viewer.py --setup           click the 4 outer grid corners once
-    python vision/viewer.py                   live tracking from CAMERA_INDEX
-    python vision/viewer.py --camera 1        another camera
+    python vision/viewer.py                   live tracking, finds the FireWire camera that sees the board
+    python vision/viewer.py --camera 1        only FireWire index 1
     python vision/viewer.py --image photo.jpg test on a still image
     python -m vision.viewer --wrist-calibration wrist_camera.npz --wrist-offset-mm 45
 
@@ -22,6 +22,7 @@ if not __package__:
 
 from config import vision_config as cfg
 from vision import board as board_geometry
+from vision import cameras
 from vision.camera import load_effector_calibration, point_below
 from vision.markers import BOARD_TAG_IDS, board_tags_only, create_detector, detect_tags
 from vision.pickup import orange_centers
@@ -41,9 +42,11 @@ PURPLE = (255, 0, 255)
 
 
 class FrameSource:
-    """Frames from a camera, or the same still image again and again."""
+    """Frames from a camera, or the same still image again and again. role "overhead" opens the
+    FireWire overhead camera (camera_index None searches for the one that sees the board), role
+    "wrist" opens the USB wrist camera with V4L2. See vision/cameras.py."""
 
-    def __init__(self, camera_index, image_path=None, frame_size=None):
+    def __init__(self, camera_index, image_path=None, frame_size=None, role="overhead"):
         self.capture = None
         self.image = None
 
@@ -51,14 +54,20 @@ class FrameSource:
             self.image = cv2.imread(image_path)
             if self.image is None:
                 raise SystemExit("Could not read image " + image_path)
-        else:
-            self.capture = cv2.VideoCapture(camera_index)
-            if not self.capture.isOpened():
-                self.capture.release()
-                raise SystemExit("Could not open camera {}".format(camera_index))
-            if frame_size is not None:
-                self.capture.set(cv2.CAP_PROP_FRAME_WIDTH, frame_size[0])
-                self.capture.set(cv2.CAP_PROP_FRAME_HEIGHT, frame_size[1])
+            return
+
+        try:
+            if role == "overhead":
+                self.capture, index, resolution = cameras.open_overhead(camera_index)
+            elif role == "wrist":
+                self.capture = cameras.open_wrist(camera_index)
+            else:
+                raise SystemExit("Unknown camera role " + str(role))
+        except cameras.CameraError as exc:
+            raise SystemExit(str(exc)) from exc
+        if frame_size is not None:
+            self.capture.set(cv2.CAP_PROP_FRAME_WIDTH, frame_size[0])
+            self.capture.set(cv2.CAP_PROP_FRAME_HEIGHT, frame_size[1])
 
     def read(self):
         if self.image is not None:
@@ -70,8 +79,8 @@ class FrameSource:
         return frame
 
     def close(self):
-        if self.capture is not None:
-            self.capture.release()
+        cameras.release(self.capture)
+        self.capture = None
 
 
 def display_scale(frame):
@@ -349,7 +358,8 @@ def run_tracking(source, wrist_source=None, wrist_tracker=None, *, pickup_pixel=
 def main():
     parser = argparse.ArgumentParser(description="Board and effector tracking with optional wrist-camera height")
     parser.add_argument("--setup", action="store_true", help="click the grid corners and save the tag layout")
-    parser.add_argument("--camera", type=int, default=cfg.CAMERA_INDEX, help="OpenCV camera index")
+    parser.add_argument("--camera", type=int, default=cfg.CAMERA_INDEX,
+                        help="FireWire index of the overhead camera (default: search for the one that sees the board)")
     parser.add_argument("--image", help="use a still image instead of the camera")
     parser.add_argument("--wrist-camera", type=int, default=cfg.WRIST_CAMERA_INDEX,
                         help="OpenCV index for the wrist camera")
@@ -376,8 +386,6 @@ def main():
     if args.pickup_pixel is not None or args.wrist_calibration is not None:
         if args.image is not None or args.setup:
             parser.error("dual-camera tracking requires two live cameras and an existing board layout")
-        if args.camera == args.wrist_camera:
-            parser.error("overhead and wrist camera indices must differ")
     if args.wrist_calibration is None and args.wrist_offset_mm is not None:
         parser.error("--wrist-offset-mm requires --wrist-calibration")
     wrist_tracker = None
@@ -397,9 +405,10 @@ def main():
             run_setup(source)
         else:
             if wrist_tracker is not None:
-                wrist_source = FrameSource(args.wrist_camera, frame_size=wrist_tracker.calibration.frame_size)
+                wrist_source = FrameSource(args.wrist_camera, frame_size=wrist_tracker.calibration.frame_size,
+                                           role="wrist")
             elif args.pickup_pixel is not None:
-                wrist_source = FrameSource(args.wrist_camera)
+                wrist_source = FrameSource(args.wrist_camera, role="wrist")
             run_tracking(source, wrist_source, wrist_tracker, pickup_pixel=args.pickup_pixel,
                          grasp_z_mm=args.grasp_z_mm, piece_top_mm=args.piece_top_mm)
     except ValueError as error:

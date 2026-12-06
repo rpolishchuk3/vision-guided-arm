@@ -1,6 +1,6 @@
 """Teach the arm cell positions by hand, then fit the kinematics and the camera's effector to them.
 
-    python scripts/teach_points.py --port /dev/ttyACM0 --camera 0
+    python scripts/teach_points.py --port /dev/ttyACM0
     python scripts/teach_points.py --fit-only data/teach_points/run-20261205-150000.json
 
 The first calibration step, before scripts/calibrate_kinematics.py. It moves the arm, one small
@@ -91,7 +91,7 @@ def parse_arguments(argv):
     parser.add_argument("--fit-only", metavar="DATAFILE", help="fit a saved taught points file, move nothing")
     parser.add_argument("--port", default="/dev/ttyACM0", help="ESP32 serial port (default: %(default)s)")
     parser.add_argument("--camera", type=int, default=vision_config.CAMERA_INDEX,
-                        help="OpenCV camera index (default: %(default)s)")
+                        help="FireWire index of the overhead camera (default: search for the one that sees the board)")
     parser.add_argument("--fit-board", action="store_true", help="also fit a shift of BOARD_CENTER_ARM_MM")
     parser.add_argument("--elbow-sag", action="store_true", help="also fit the elbow sag")
     parser.add_argument("--no-tilt", action="store_true", help="ignore the measured tag tilt in the kinematic fit")

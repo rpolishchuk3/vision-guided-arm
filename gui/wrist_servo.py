@@ -63,7 +63,7 @@ class WristServo(ttk.LabelFrame):
 
         if self.capture is None:
             try:
-                self.capture = FrameSource(camera)
+                self.capture = FrameSource(camera, role="wrist")
             except SystemExit as exc:
                 raise ValueError(str(exc)) from exc
         try:

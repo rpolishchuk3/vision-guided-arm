@@ -10,13 +10,13 @@ from vision.viewer import FrameSource, display_scale, draw_pickup_alignment, dra
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--camera", type=int, default=cfg.WRIST_CAMERA_INDEX, help="OpenCV wrist camera index")
+    parser.add_argument("--camera", type=int, default=cfg.WRIST_CAMERA_INDEX, help="V4L2 index of the USB wrist camera")
     parser.add_argument("--pickup-pixel", type=int, nargs=2, metavar=("U", "V"),
                         help="previous pickup pixel in native camera coordinates")
     args = parser.parse_args()
 
     window = "Wrist camera setup"
-    source = FrameSource(args.camera)
+    source = FrameSource(args.camera, role="wrist")
     pickup_pixel = args.pickup_pixel
     scale = 1.0
 

@@ -1,7 +1,7 @@
 """Camera calibration of the arm kinematics, from tag 4 on the wrist.
 
     python scripts/calibrate_kinematics.py --list-poses
-    python scripts/calibrate_kinematics.py --port /dev/ttyACM0 --camera 0
+    python scripts/calibrate_kinematics.py --port /dev/ttyACM0
     python scripts/calibrate_kinematics.py --fit-only data/kinematic_calibration/run-20261204-150000.json
 
 --list-poses plans every move from the park pose and prints it. No serial, no camera.
@@ -71,7 +71,7 @@ def parse_arguments(argv):
     mode.add_argument("--fit-only", metavar="DATAFILE", help="fit a saved data file, move nothing")
     parser.add_argument("--port", default="/dev/ttyACM0", help="ESP32 serial port (default: %(default)s)")
     parser.add_argument("--camera", type=int, default=vision_config.CAMERA_INDEX,
-                        help="OpenCV camera index (default: %(default)s)")
+                        help="FireWire index of the overhead camera (default: search for the one that sees the board)")
     parser.add_argument("--offsets-only", action="store_true",
                         help="fit only the joint offsets (and board), not the link lengths")
     parser.add_argument("--fixed-board", action="store_true", help="keep BOARD_CENTER_ARM_MM, do not fit it")

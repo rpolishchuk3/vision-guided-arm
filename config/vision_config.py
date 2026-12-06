@@ -1,9 +1,21 @@
 """Camera, ArUco tag and board settings for the vision code. Lengths in millimetres."""
 
-# OpenCV index of the overhead camera
-CAMERA_INDEX = 0
+# The overhead camera is a FireWire (IEEE 1394, libdc1394) camera and the wrist camera is USB
+# (V4L2). Each is opened with its own backend: a plain cv2.VideoCapture(0) tries V4L2 first, so
+# index 0 could be the wrist camera. Backend names are mapped to OpenCV constants in vision/cameras.py.
+OVERHEAD_CAMERA_BACKEND = "firewire"
+WRIST_CAMERA_BACKEND = "v4l2"
 
-# Default wrist camera index. The viewer can override it with --wrist-camera.
+# FireWire index of the overhead camera. None searches OVERHEAD_CAMERA_SEARCH_INDICES and picks
+# the camera that sees all four board tags. --camera N on the command line uses only index N.
+CAMERA_INDEX = None
+OVERHEAD_CAMERA_SEARCH_INDICES = (0, 1, 2, 3)
+
+# Frames read from each FireWire camera while searching. The first frames after opening can be
+# dark or stale, so a camera only fails the search when none of these shows all board tags.
+OVERHEAD_PROBE_FRAMES = 15
+
+# Default V4L2 index of the wrist camera. The viewer can override it with --wrist-camera.
 WRIST_CAMERA_INDEX = 1
 
 # Orange cylinder segmentation in OpenCV HSV (H is 0 to 179).
