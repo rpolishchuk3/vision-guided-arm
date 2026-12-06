@@ -12,7 +12,7 @@ from config.motion_config import GRASP_Z_MM, HANDLE_TOP_MM
 from vision.rim_depth import RimDepthCheck
 from vision.viewer import FrameSource, display_scale, draw_pickup_alignment, draw_text, show
 from vision.wrist import WristCalibration
-from vision.wrist_profile import PROFILE_PATH, WristProfile, load_wrist_profile, save_wrist_profile
+from vision.wrist_profile import PROFILE_PATH, WristProfile, load_wrist_color, load_wrist_profile, save_wrist_profile
 
 
 def main():
@@ -42,6 +42,10 @@ def main():
     camera = args.camera
     if camera is None:
         camera = profile.camera if profile is not None else cfg.WRIST_CAMERA_INDEX
+    try:
+        color = load_wrist_color(camera)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
     saved = profile if profile is not None and profile.camera == camera else None
     offset = args.camera_above_tcp_mm
     if offset is None:
@@ -63,7 +67,7 @@ def main():
             taught_radius = saved.grasp_radius_px
         try:
             calibration = WristCalibration.load(args.calibration)
-            depth_check = RimDepthCheck(calibration, offset, args.piece_top_mm, target_z, taught_radius)
+            depth_check = RimDepthCheck(calibration, offset, args.piece_top_mm, target_z, taught_radius, color=color)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             parser.error(f"Could not set up wrist Z check: {exc}")
 
@@ -118,7 +122,7 @@ def main():
             if radius_px is not None:
                 label = "Pickup ({}, {}) | Radius {:.1f} px".format(*aim, radius_px)
             image = frame.copy()
-            draw_pickup_alignment(image, aim, grasp_z_mm=None, radius_px=radius_px)
+            draw_pickup_alignment(image, aim, grasp_z_mm=None, radius_px=radius_px, wrist_color=color)
             draw_text(image, ["", "{}x{} | {} | s: save | q: quit".format(width, height, label), depth_status])
             show(window, image, scale)
             key = cv2.waitKey(30) & 0xFF
@@ -152,8 +156,11 @@ def main():
                 step = profile.step_mm if profile is not None else 0.5
                 current = WristProfile(camera, pickup_pixel, radius_px, frame_size, step,
                                        camera_above_tcp_mm=offset)
-                if profile is not None and current.settings == profile.settings and frame_size == profile.frame_size:
-                    current = replace(profile, camera_above_tcp_mm=offset)
+                if profile is not None:
+                    if current.settings == profile.settings and frame_size == profile.frame_size:
+                        current = replace(profile, camera_above_tcp_mm=offset)
+                    else:
+                        current = replace(current, coarse_min_pixels=profile.coarse_min_pixels)
                 try:
                     save_wrist_profile(current)
                 except (OSError, ValueError) as exc:

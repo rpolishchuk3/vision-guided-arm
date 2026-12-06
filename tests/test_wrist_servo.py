@@ -1,3 +1,4 @@
+from collections import deque
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7,11 +8,13 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
+from gui.wrist_preview import WristPreview
 from gui.wrist_servo import OverheadRun, WristServo
-from config.vision_config import PICKUP_SAMPLE_FRAMES
+from config.vision_config import PICKUP_COARSE_MIN_PIXELS, PICKUP_SAMPLE_FRAMES
 from vision.overhead_pickup import ApproachObservation
 from vision.pickup import OrangeTargetUnavailable, WristTarget
-from vision.wrist_profile import HoverPose, WristAlignment, WristProfile, load_wrist_profile, save_wrist_profile
+from vision.wrist_profile import (HoverPose, WristAlignment, WristColor, WristProfile, load_wrist_color,
+                                  load_wrist_profile, save_wrist_color, save_wrist_profile)
 
 
 class WristServoTests(unittest.TestCase):
@@ -103,6 +106,7 @@ class WristServoTests(unittest.TestCase):
         servo.step_mm = Mock(return_value=0.25)
         servo.offset_entry = Mock()
         servo.offset_entry.get.return_value = "95"
+        servo.coarse_min_pixels = 165
         servo.remaining = 0
         servo.mapping = None
         servo.capture = None
@@ -114,7 +118,8 @@ class WristServoTests(unittest.TestCase):
             saved = load_wrist_profile(path)
 
         self.assertEqual(saved, WristProfile(1, (110, 120), 20.0, (640, 480), 0.25,
-                                           WristAlignment(reference, ((-0.1, 0.0), (0.0, -0.1)))))
+                                           WristAlignment(reference, ((-0.1, 0.0), (0.0, -0.1))),
+                                           coarse_min_pixels=165))
         servo.message.set.assert_called_once()
         self.assertIn("Calibration ready and saved", servo.message.set.call_args.args[0])
 
@@ -134,16 +139,49 @@ class WristServoTests(unittest.TestCase):
         servo.capture = None
         camera = Mock()
         camera.read.return_value = np.zeros((240, 320, 3), dtype=np.uint8)
-        servo.preview = SimpleNamespace(settings=(1, (110, 120), 20.0), source=camera)
+        color = WristColor((10, 150, 90), (16, 255, 255))
+        servo.preview = SimpleNamespace(settings=(1, (110, 120), 20.0), source=camera, color=color)
         alternating = [[], [(109.5, 120.5)], [], [(110.0, 120.0)], [], [(110.5, 119.5)], []]
         with patch("vision.viewer.FrameSource") as open_camera, patch(
             "vision.pickup.orange_centers", side_effect=alternating
-        ):
+        ) as detect:
             self.assertEqual(servo.observe(1, (110, 120), 20.0), WristTarget((110.0, 120.0), True))
         open_camera.assert_not_called()
+        self.assertTrue(all(call.kwargs == {'color': color} for call in detect.call_args_list))
         self.assertEqual(camera.read.call_count, 4 + PICKUP_SAMPLE_FRAMES)
         servo.release()
         camera.close.assert_not_called()
+
+    def test_wrist_alignment_uses_the_pixel_threshold_from_the_gui(self):
+        servo = object.__new__(WristServo)
+        servo.frame_size = None
+        servo.capture = None
+        servo.coarse_min_pixels = 130
+        camera = Mock()
+        camera.read.return_value = np.zeros((240, 320, 3), dtype=np.uint8)
+        color = WristColor((10, 150, 90), (16, 255, 255))
+        servo.preview = SimpleNamespace(settings=(1, (110, 120), 20.0), source=camera, color=color)
+        with patch("vision.pickup.orange_centers", return_value=[]), patch(
+                "vision.pickup.coarse_orange_centers", return_value=[(10.0, 100.0)]) as coarse:
+            target = servo.observe(1, (110, 120), 20.0, allow_coarse=True)
+
+        self.assertEqual(target, WristTarget((10.0, 100.0), False))
+        self.assertEqual(coarse.call_count, PICKUP_SAMPLE_FRAMES)
+        self.assertTrue(all(call.kwargs == {'min_pixels': 130, 'color': color} for call in coarse.call_args_list))
+
+    def test_sampled_colors_are_saved_and_reset_per_camera(self):
+        first = WristColor((10, 150, 90), (16, 255, 255))
+        second = WristColor((178, 60, 65), (5, 255, 255))
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'wrist_color.json'
+            self.assertIsNone(load_wrist_color(0, path))
+            save_wrist_color(0, first, path)
+            save_wrist_color(1, second, path)
+            self.assertEqual(load_wrist_color(0, path), first)
+            self.assertEqual(load_wrist_color(1, path), second)
+            save_wrist_color(0, None, path)
+            self.assertIsNone(load_wrist_color(0, path))
+            self.assertEqual(load_wrist_color(1, path), second)
 
     def test_load_restores_saved_fields_and_alignment_without_teaching(self):
         servo = object.__new__(WristServo)
@@ -153,7 +191,7 @@ class WristServoTests(unittest.TestCase):
         servo.message = Mock()
         hover = HoverPose((180.0, 10.0, 50.0), -90.0, 0.0)
         alignment = WristAlignment(hover, ((-0.1, 0.0), (0.0, -0.1)))
-        profile = WristProfile(1, (110, 120), 20.0, (640, 480), 0.25, alignment, 94.5)
+        profile = WristProfile(1, (110, 120), 20.0, (640, 480), 0.25, alignment, 94.5, coarse_min_pixels=130)
 
         with patch("gui.wrist_servo.load_wrist_profile", return_value=profile):
             servo.load()
@@ -165,9 +203,10 @@ class WristServoTests(unittest.TestCase):
         servo.fields[1].insert.assert_called_once_with(0, "110")
         servo.step_entry.insert.assert_called_once_with(0, "0.25")
         servo.offset_entry.insert.assert_called_once_with(0, "94.5")
+        self.assertEqual(servo.coarse_min_pixels, 130)
         self.assertIn("Saved calibration loaded", servo.message.set.call_args.args[0])
 
-    def test_offset_defaults_for_old_profiles_and_can_be_saved_without_teaching(self):
+    def test_offset_and_min_pixels_default_for_old_profiles_and_can_be_saved_without_teaching(self):
         hover = HoverPose((180.0, 10.0, 50.0), -90.0, 0.0)
         alignment = WristAlignment(hover, ((-0.1, 0.0), (0.0, -0.1)))
         profile = WristProfile(1, (110, 120), 20.0, (640, 480), 0.25, alignment)
@@ -177,6 +216,7 @@ class WristServoTests(unittest.TestCase):
         servo.message = Mock()
         servo.offset_entry = Mock()
         servo.offset_entry.get.return_value = "94,5"
+        servo.coarse_min_pixels = 160
         servo.step_mm = Mock(return_value=0.25)
 
         with TemporaryDirectory() as directory:
@@ -184,8 +224,10 @@ class WristServoTests(unittest.TestCase):
             save_wrist_profile(profile, path)
             data = json.loads(path.read_text(encoding="utf-8"))
             del data["camera_above_tcp_mm"]
+            del data["coarse_min_pixels"]
             path.write_text(json.dumps(data), encoding="utf-8")
             self.assertEqual(load_wrist_profile(path).camera_above_tcp_mm, 95)
+            self.assertEqual(load_wrist_profile(path).coarse_min_pixels, PICKUP_COARSE_MIN_PIXELS)
             with patch("gui.wrist_servo.load_wrist_profile", side_effect=lambda: load_wrist_profile(path)), patch(
                 "gui.wrist_servo.save_wrist_profile", side_effect=lambda updated: save_wrist_profile(updated, path)
             ):
@@ -193,7 +235,37 @@ class WristServoTests(unittest.TestCase):
             saved = load_wrist_profile(path)
 
         self.assertEqual(saved.camera_above_tcp_mm, 94.5)
+        self.assertEqual(saved.coarse_min_pixels, 160)
         self.assertEqual(saved.alignment, alignment)
+
+    def test_preview_threshold_applies_live_and_saves_without_replacing_alignment(self):
+        preview = object.__new__(WristPreview)
+        preview.panel = SimpleNamespace(coarse_min_pixels=200)
+        preview.coarse_samples = deque([[(40.0, 50.0)]])
+        preview.min_pixels_text = Mock()
+        preview.min_pixels_text.get.return_value = ""
+        self.assertFalse(preview.update_minimum())
+        self.assertEqual(preview.panel.coarse_min_pixels, 200)
+
+        preview.min_pixels_text.get.return_value = "150"
+        self.assertTrue(preview.update_minimum())
+        self.assertEqual(preview.panel.coarse_min_pixels, 150)
+        self.assertFalse(preview.coarse_samples)
+
+        hover = HoverPose((180.0, 10.0, 50.0), -90.0, 0.0)
+        alignment = WristAlignment(hover, ((-0.1, 0.0), (0.0, -0.1)))
+        profile = WristProfile(1, (110, 120), 20.0, (640, 480), alignment=alignment, grasp_radius_px=44)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "wrist_profile.json"
+            save_wrist_profile(profile, path)
+            with patch("gui.wrist_preview.load_wrist_profile", side_effect=lambda: load_wrist_profile(path)), patch(
+                "gui.wrist_preview.save_wrist_profile", side_effect=lambda updated: save_wrist_profile(updated, path)
+            ):
+                preview.save_minimum()
+            saved = load_wrist_profile(path)
+        self.assertEqual(saved.coarse_min_pixels, 150)
+        self.assertEqual(saved.alignment, alignment)
+        self.assertEqual(saved.grasp_radius_px, 44)
 
     def test_alignment_moves_toward_target_with_bounded_xy_and_stops_at_pickup(self):
         servo = object.__new__(WristServo)

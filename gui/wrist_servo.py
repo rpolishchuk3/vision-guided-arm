@@ -8,7 +8,8 @@ from typing import TYPE_CHECKING
 
 from config import vision_config as cfg
 from config.vision_config import PICKUP_MIN_RADIUS_PX, WRIST_CAMERA_ABOVE_TCP_MM, WRIST_CAMERA_INDEX
-from vision.wrist_profile import HoverPose, WristAlignment, WristProfile, load_wrist_profile, save_wrist_profile
+from vision.wrist_profile import (HoverPose, WristAlignment, WristProfile, load_wrist_color, load_wrist_profile,
+                                  save_wrist_profile)
 
 if TYPE_CHECKING:
     from vision.pickup import WristTarget
@@ -40,6 +41,7 @@ class WristServo(ttk.LabelFrame):
         self.expected = None
         self.remaining = 0
         self.approach = None
+        self.coarse_min_pixels = cfg.PICKUP_COARSE_MIN_PIXELS
         self.message = tk.StringVar(value='Enter the pickup pixel, then teach three hover positions.')
         row = ttk.Frame(self)
         row.pack(fill='x')
@@ -102,6 +104,7 @@ class WristServo(ttk.LabelFrame):
                 field.insert(0, str(value))
             self.offset_entry.delete(0, tk.END)
             self.offset_entry.insert(0, f'{profile.camera_above_tcp_mm:g}')
+            self.coarse_min_pixels = profile.coarse_min_pixels
             self.frame_size = profile.frame_size
             if profile.alignment is None:
                 self.message.set('Wrist camera settings loaded. Teach three hover positions once.')
@@ -129,20 +132,22 @@ class WristServo(ttk.LabelFrame):
             if not math.isfinite(offset):
                 raise ValueError('Enter a finite lens-to-grip offset in millimeters.')
             step = self.step_mm()
+            min_pixels = self.coarse_min_pixels
             if self.mapping is None:
                 saved = load_wrist_profile()
                 if saved is None:
                     self.message.set('Save the pickup point in wrist setup or finish Teach first.')
                     return
-                save_wrist_profile(replace(saved, step_mm=step, camera_above_tcp_mm=offset))
-                self.message.set('Lens offset and jog step saved.')
+                save_wrist_profile(replace(saved, step_mm=step, camera_above_tcp_mm=offset,
+                                           coarse_min_pixels=min_pixels))
+                self.message.set('Lens offset, jog step and minimum orange pixels saved.')
                 return
             settings = self.settings()
             if settings != self.taught_settings:
                 raise ValueError('Camera settings changed. Restore them or reset and teach again.')
             mapping = tuple(tuple(float(value) for value in row) for row in self.mapping)
             alignment = WristAlignment(self.reference, mapping)
-            profile = WristProfile(*settings, self.frame_size, step, alignment, offset)
+            profile = WristProfile(*settings, self.frame_size, step, alignment, offset, coarse_min_pixels=min_pixels)
             try:
                 previous = load_wrist_profile()
             except ValueError:
@@ -182,7 +187,7 @@ class WristServo(ttk.LabelFrame):
             from gui.wrist_preview import WristPreview
 
             self.preview = WristPreview(self, self.settings())
-        except (ImportError, ValueError, SystemExit, tk.TclError) as exc:
+        except (ImportError, OSError, ValueError, SystemExit, tk.TclError) as exc:
             self.message.set(str(exc))
 
     def close_preview(self):
@@ -198,10 +203,13 @@ class WristServo(ttk.LabelFrame):
 
         if self.preview is not None and self.preview.settings != (camera, pickup, radius):
             raise ValueError('Wrist settings changed. Reopen Preview wrist before teaching.')
+        use_coarse = allow_coarse and radius is not None
         try:
             if self.preview is not None:
                 source = self.preview.source
+                color = self.preview.color
             else:
+                color = load_wrist_color(camera)
                 if self.capture is None:
                     self.capture = FrameSource(camera, frame_size=self.frame_size)
                 source = self.capture
@@ -213,10 +221,11 @@ class WristServo(ttk.LabelFrame):
             for _ in range(cfg.PICKUP_SAMPLE_FRAMES):
                 frame = source.read()
                 frame_size = self.validate_wrist_frame(frame, pickup, radius)
-                samples.append(orange_centers(frame, radius))
-                if allow_coarse and radius is not None:
-                    coarse_samples.append(coarse_orange_centers(frame, radius))
-        except SystemExit as exc:
+                samples.append(orange_centers(frame, radius, color=color))
+                if use_coarse:
+                    coarse = coarse_orange_centers(frame, radius, min_pixels=self.coarse_min_pixels, color=color)
+                    coarse_samples.append(coarse)
+        except (OSError, SystemExit) as exc:
             raise ValueError(str(exc)) from exc
         if radius is None:
             target = WristTarget(stable_orange_center(samples), False)

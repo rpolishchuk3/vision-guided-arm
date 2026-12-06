@@ -18,6 +18,14 @@ PICKUP_FADED_HSV_LOW = (7, 60, 90)
 PICKUP_FADED_HSV_HIGH = (21, 255, 255)
 PICKUP_MIN_AREA_PX = 20
 
+# Sample a small patch from several settled wrist frames. HSV margins allow for lighting changes.
+PICKUP_COLOR_PATCH_RADIUS_PX = 3
+PICKUP_COLOR_PERCENTILES = (10, 90)
+PICKUP_COLOR_MARGIN = (3, 30, 60)
+PICKUP_COLOR_MIN_SATURATION = 45
+PICKUP_COLOR_MIN_VALUE = 35
+PICKUP_COLOR_MAX_HUE_SPREAD = 18
+
 # Red X and blue O body colors. Red wraps around the OpenCV hue scale.
 X_HSV_RANGES = (((0, 120, 75), (4, 255, 255)), ((165, 120, 75), (179, 255, 255)))
 O_HSV_RANGE = ((90, 90, 65), (135, 255, 255))
@@ -34,9 +42,11 @@ PICKUP_RIM_MIN_EDGE_FRACTION = 2 / 3
 PICKUP_RIM_EDGE_TOLERANCE_PX = 2.5
 # XY alignment can use a rim that only just touches the image boundary.
 PICKUP_XY_MIN_VISIBLE_RIM = 0.90
-# Visible orange area relative to the taught rim area for rough acquisition.
-PICKUP_COARSE_MIN_AREA_FRACTION = 0.10
-PICKUP_COARSE_MAX_AREA_FRACTION = 3.0
+# Default number of connected orange pixels after cleanup for rough acquisition.
+PICKUP_COARSE_MIN_PIXELS = 200
+# Remove orange regions too thin to contain a disk of this fraction of the handle radius.
+PICKUP_WRIST_CORE_RADIUS_FRACTION = 0.12
+PICKUP_WRIST_CORE_RADIUS_PX = 2  # When a color sample is saved without a handle radius.
 WRIST_COARSE_STEP_MM = 0.5
 # Require repeated observations of one center at a settled arm pose.
 PICKUP_SAMPLE_FRAMES = 7

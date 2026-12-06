@@ -3,3 +3,4 @@ __pycache__/
 *.pyc
 /.venv/
 /config/wrist_profile.json
+/config/wrist_color.json

@@ -17,11 +17,12 @@ from vision import board as board_geometry
 from vision.camera import CameraModel, locate_effector, locate_effector_from_tag_pose, point_below
 from vision.markers import board_tags_only, create_detector, detect_tags
 from vision.overhead_pickup import ApproachObservation, approach_correction, observe_approach, observe_overhead_piece
-from vision.pickup import (coarse_orange_centers, colored_pieces, orange_centers, orange_mask, orange_rims,
-                           stable_orange_center, stable_wrist_target)
+from vision.pickup import (coarse_orange_centers, coarse_orange_patches, colored_pieces, orange_centers, orange_mask,
+                           orange_rims, sample_wrist_color, stable_orange_center, stable_wrist_target, wrist_orange_mask)
 from vision.rim_depth import RimDepthCheck
 from vision.tracker import BoardTracker
 from vision.wrist import WristCalibration, WristTracker
+from vision.wrist_profile import WristColor
 
 
 WIDTH = 1280
@@ -192,6 +193,37 @@ class VisionTests(unittest.TestCase):
         ]], dtype=np.uint8)
         np.testing.assert_array_equal(orange_mask(hsv), [[255, 255, 255, 0, 0, 0, 0]])
 
+    def test_sampled_wrist_mask_rejects_other_orange_and_cleans_single_pixels(self):
+        frames = []
+        for hue in (12, 13, 14):
+            hsv = np.zeros((80, 120, 3), np.uint8)
+            cv2.circle(hsv, (30, 40), 15, (hue, 190, 225), -1)
+            cv2.circle(hsv, (90, 40), 15, (24, 190, 225), -1)
+            hsv[40, 30] = (0, 0, 0)
+            hsv[10, 10] = (13, 190, 225)
+            frames.append(cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR))
+
+        color = sample_wrist_color(frames, (30, 40))
+        mask = orange_mask(cv2.cvtColor(frames[-1], cv2.COLOR_BGR2HSV), color)
+        self.assertEqual(mask[40, 30], 255)
+        self.assertEqual(mask[40, 90], 0)
+        self.assertEqual(mask[10, 10], 0)
+        self.assertEqual(orange_centers(frames[-1], color=color), [(30.0, 40.0)])
+
+    def test_wrist_sample_can_cross_zero_hue_and_rejects_gray_samples(self):
+        frames = []
+        for hue in (179, 0, 1):
+            hsv = np.full((11, 11, 3), (hue, 190, 225), np.uint8)
+            frames.append(cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR))
+
+        color = sample_wrist_color(frames, (5, 5))
+        hsv = np.array([[[hue, 190, 225] for hue in (179, 0, 1, 90)]], np.uint8)
+        # Solid blocks are wide enough for the mask's speckle filter.
+        hsv = np.repeat(hsv, 5, axis=1)
+        np.testing.assert_array_equal(orange_mask(hsv, color)[0, 2::5], [255, 255, 255, 0])
+        with self.assertRaisesRegex(ValueError, "colored part"):
+            sample_wrist_color([np.zeros_like(frames[0])], (5, 5))
+
     def test_stable_wrist_center_rejects_ambiguity_or_movement(self):
         quiet = [(90.0, 60.0)]
         with self.assertRaisesRegex(ValueError, "2 orange candidates"):
@@ -263,6 +295,50 @@ class VisionTests(unittest.TestCase):
         self.assertEqual(refined.center, rim[0])
         with self.assertRaisesRegex(ValueError, "2 orange candidates"):
             stable_wrist_target([[]] * 7, [[(40, 90), (175, 90)]] * 7)
+
+    def test_wrist_coarse_rejects_long_thin_edges_but_accepts_clipped_fragments(self):
+        frame = np.zeros((160, 240, 3), np.uint8)
+        hue = (0, 120, 255)
+        color = WristColor((10, 100, 85), (18, 255, 255))
+        radius = 25
+        cv2.rectangle(frame, (30, 18), (190, 22), hue, -1)
+        cv2.rectangle(frame, (30, 0), (190, 4), hue, -1)
+        cv2.line(frame, (105, 45), (209, 105), hue, 3)
+        hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+        self.assertGreater(cv2.countNonZero(orange_mask(hsv, color)[18:23]), 700)
+        self.assertEqual(cv2.countNonZero(wrist_orange_mask(hsv, radius, color=color)), 0)
+        self.assertEqual(coarse_orange_centers(frame, radius, color=color), [])
+
+        for x in (0, -16):
+            with self.subTest(center_x=x):
+                clipped = frame.copy()
+                cv2.circle(clipped, (x, 110), radius, hue, -1)
+                centers = coarse_orange_centers(clipped, radius, color=color)
+                self.assertEqual(len(centers), 1)
+                u, v = centers[0]
+                self.assertLess(u, x + radius)
+                self.assertAlmostEqual(v, 110.0)
+
+    def test_wrist_coarse_counts_fragment_pixels_after_cleanup(self):
+        frame = np.zeros((160, 240, 3), np.uint8)
+        color = WristColor((10, 100, 85), (18, 255, 255))
+        radius = 25
+        cv2.circle(frame, (-17, 110), radius, (0, 120, 255), -1)
+        hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+        self.assertGreater(cv2.countNonZero(orange_mask(hsv, color)), cfg.PICKUP_COARSE_MIN_PIXELS)
+        cleaned_pixels = cv2.countNonZero(wrist_orange_mask(hsv, radius, color=color))
+        self.assertGreater(cleaned_pixels, 0)
+        self.assertEqual(coarse_orange_centers(frame, radius, color=color), [])
+        self.assertEqual(len(coarse_orange_centers(frame, radius, min_pixels=cleaned_pixels, color=color)), 1)
+        self.assertEqual(coarse_orange_centers(frame, radius, min_pixels=cleaned_pixels + 1, color=color), [])
+
+    def test_wrist_reports_largest_patch_even_when_all_patches_are_below_minimum(self):
+        mask = np.zeros((40, 60), np.uint8)
+        mask[5:15, 10:28] = 255
+        mask[20:30, 33:47] = 255
+        self.assertEqual(coarse_orange_patches(mask, 200), ([], 180))
+        self.assertEqual(coarse_orange_patches(mask, 180), ([(18.5, 9.5)], 180))
+        self.assertEqual(coarse_orange_patches(np.zeros_like(mask), 200), ([], 0))
 
     def test_wrist_rim_depth_reports_downward_correction_from_orange_top(self):
         frame = np.zeros((180, 240, 3), np.uint8)

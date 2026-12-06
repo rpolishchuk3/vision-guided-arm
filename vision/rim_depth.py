@@ -8,6 +8,7 @@ import cv2
 from config.motion_config import HANDLE_DIAMETER_MM
 from vision.pickup import orange_rims
 from vision.wrist import WristCalibration
+from vision.wrist_profile import WristColor
 
 
 @dataclass(frozen=True)
@@ -17,6 +18,7 @@ class RimDepthCheck:
     piece_top_mm: float
     target_z_mm: float
     taught_radius_px: float | None = None
+    color: WristColor | None = None
 
     def __post_init__(self):
         if self.taught_radius_px is None and self.target_z_mm + self.camera_above_tcp_mm <= self.piece_top_mm:
@@ -41,7 +43,7 @@ class RimDepthCheck:
         if (width, height) != self.calibration.frame_size:
             raise ValueError("Wrist frame resolution differs from the lens calibration.")
         corrected = cv2.undistort(frame, self.calibration.matrix, self.calibration.distortion)
-        rims = orange_rims(corrected, self.target_radius, hover_radius)
+        rims = orange_rims(corrected, self.target_radius, hover_radius, color=self.color)
         if len(rims) != 1:
             raise ValueError(f"Found {len(rims)} rims. Keep one full orange cylinder top in focus.")
         return rims[0][2]

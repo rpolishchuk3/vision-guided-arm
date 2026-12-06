@@ -6,10 +6,26 @@ import math
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from config.vision_config import PICKUP_MIN_RADIUS_PX, WRIST_CAMERA_ABOVE_TCP_MM
+from config.vision_config import PICKUP_COARSE_MIN_PIXELS, PICKUP_MIN_RADIUS_PX, WRIST_CAMERA_ABOVE_TCP_MM
 
 
 PROFILE_PATH = Path(__file__).resolve().parents[1] / "config" / "wrist_profile.json"
+COLOR_PATH = PROFILE_PATH.with_name("wrist_color.json")
+
+
+@dataclass(frozen=True)
+class WristColor:
+    low_hsv: tuple[int, int, int]
+    high_hsv: tuple[int, int, int]
+
+    def __post_init__(self):
+        for bounds in (self.low_hsv, self.high_hsv):
+            if len(bounds) != 3 or any(type(value) is not int or not 0 <= value <= limit
+                                       for value, limit in zip(bounds, (179, 255, 255))):
+                raise ValueError("Invalid wrist HSV bounds.")
+        # Hue can wrap through zero. Saturation and brightness are linear.
+        if any(low > high for low, high in zip(self.low_hsv[1:], self.high_hsv[1:])):
+            raise ValueError("Invalid wrist saturation or brightness range.")
 
 
 @dataclass(frozen=True)
@@ -35,6 +51,7 @@ class WristProfile:
     alignment: WristAlignment | None = None
     camera_above_tcp_mm: float = WRIST_CAMERA_ABOVE_TCP_MM
     grasp_radius_px: float | None = None
+    coarse_min_pixels: int = PICKUP_COARSE_MIN_PIXELS
 
     @property
     def settings(self):
@@ -79,6 +96,9 @@ def load_wrist_profile(path=PROFILE_PATH):
             finite_numbers((grasp_radius,), 1)
             if not PICKUP_MIN_RADIUS_PX <= grasp_radius <= min(frame_size) / 2:
                 raise ValueError("Invalid taught grasp radius.")
+        coarse_min_pixels = data.get("coarse_min_pixels", PICKUP_COARSE_MIN_PIXELS)
+        if type(coarse_min_pixels) is not int or coarse_min_pixels < 1:
+            raise ValueError("Invalid minimum orange pixel count.")
 
         alignment = None
         if data["alignment"] is not None:
@@ -93,18 +113,57 @@ def load_wrist_profile(path=PROFILE_PATH):
             if not math.isfinite(determinant) or determinant == 0:
                 raise ValueError("Invalid wrist alignment mapping.")
             alignment = WristAlignment(HoverPose(tcp, pitch, roll), (first, second))
-        return WristProfile(camera, pickup, radius, frame_size, step, alignment, offset, grasp_radius)
+        return WristProfile(camera, pickup, radius, frame_size, step, alignment, offset, grasp_radius, coarse_min_pixels)
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
         raise ValueError(f"Invalid wrist profile {path.name}: {exc}") from exc
 
 
 def save_wrist_profile(profile, path=PROFILE_PATH):
     """Replace the saved profile only after its complete contents have been written."""
+
+    write_json(path, {"version": 1, **asdict(profile)})
+
+
+def read_wrist_colors(path):
+    try:
+        with path.open(encoding="utf-8") as stream:
+            data = json.load(stream)
+    except FileNotFoundError:
+        return {}
+    if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("cameras"), dict):
+        raise ValueError(f"Invalid wrist color file {path.name}.")
+    return data["cameras"]
+
+
+def load_wrist_color(camera, path=COLOR_PATH):
+    """Return the color sampled for this wrist camera, if present."""
+
+    data = read_wrist_colors(path).get(str(camera))
+    if data is None:
+        return None
+    try:
+        return WristColor(tuple(data["low_hsv"]), tuple(data["high_hsv"]))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid wrist color for camera {camera}: {exc}") from exc
+
+
+def save_wrist_color(camera, color, path=COLOR_PATH):
+    cameras = read_wrist_colors(path)
+    if color is None:
+        if str(camera) not in cameras:
+            return
+        del cameras[str(camera)]
+    else:
+        cameras[str(camera)] = asdict(color)
+    write_json(path, {"version": 1, "cameras": cameras})
+
+
+def write_json(path, data):
     staged = None
     try:
         with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
             staged = Path(stream.name)
-            json.dump({"version": 1, **asdict(profile)}, stream, indent=2, allow_nan=False)
+            json.dump(data, stream, indent=2, allow_nan=False)
             stream.write("\n")
         staged.replace(path)
     finally:

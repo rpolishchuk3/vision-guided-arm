@@ -8,7 +8,7 @@ from robot.joint_calibration import load_calibrations
 
 
 class JointControlApp:
-    def __init__(self, root, *, title, subtitle, size, minsize):
+    def __init__(self, root, *, title, subtitle, size, minsize, preferred_port=None, confirm_connection=True):
         self.root = root
         root.title(title)
         root.geometry(size)
@@ -19,7 +19,9 @@ class JointControlApp:
         self.reload_calibration()
         if self.calibration_load_error:
             self.status.set('Calibration file: ' + self.calibration_load_error)
-        self.port = tk.StringVar(value='COM10')
+        self.preferred_port = preferred_port
+        self.confirm_connection = confirm_connection
+        self.port = tk.StringVar(value=preferred_port or 'COM10')
         self.live = tk.BooleanVar(value=True)
         style = ttk.Style()
         style.configure('Title.TLabel', font=('Segoe UI', 18, 'bold'))
@@ -74,19 +76,21 @@ class JointControlApp:
     def refresh_ports(self):
         ports = self.client.ports()
         self.combo['values'] = ports
-        if ports and self.port.get() not in ports:
+        selected = self.port.get()
+        if ports and selected != self.preferred_port and selected not in ports:
             self.port.set(ports[0])
 
     def connect(self):
         if self.client.connected:
             self.client.disconnect()
             return
-        if messagebox.askokcancel(
+        if self.confirm_connection and not messagebox.askokcancel(
             'Support the arm',
             'Connect to the ESP32. If needed, the GUI will interrupt the current program and launch the serial '
             'bridge; this can disable PWM. Support the arm and keep its travel clear. MS24 may still hold torque. Continue?',
         ):
-            self.client.connect(self.port.get())
+            return
+        self.client.connect(self.port.get())
 
     def poll(self):
         try:

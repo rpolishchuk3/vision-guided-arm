@@ -28,6 +28,7 @@ from vision.markers import BOARD_TAG_IDS, board_tags_only, create_detector, dete
 from vision.pickup import Piece, colored_pieces, orange_centers
 from vision.tracker import BoardTracker
 from vision.wrist import WristCalibration, WristTracker
+from vision.wrist_profile import load_wrist_color
 
 
 # Large images are shrunk to this size for display only
@@ -239,9 +240,9 @@ def run_setup(source):
 
 
 def draw_pickup_alignment(frame, pickup_pixel, grasp_z_mm, radius_px=None, *, overlay_text=True, targets=None,
-                          target_color=GREEN):
+                          target_color=GREEN, wrist_color=None):
     if targets is None:
-        targets = orange_centers(frame, radius_px)
+        targets = orange_centers(frame, radius_px, color=wrist_color)
     aim = tuple(round(value) for value in pickup_pixel)
     cv2.drawMarker(frame, aim, PURPLE, cv2.MARKER_CROSS, 30, 2)
     if radius_px is not None:
@@ -266,7 +267,7 @@ def draw_pickup_alignment(frame, pickup_pixel, grasp_z_mm, radius_px=None, *, ov
 
 
 def run_tracking(source, wrist_source=None, wrist_tracker=None, *, pickup_pixel=None,
-                 grasp_z_mm=None, piece_top_mm=None, identify_pieces=False, use_tag_pose=False):
+                 grasp_z_mm=None, piece_top_mm=None, identify_pieces=False, use_tag_pose=False, wrist_color=None):
     """Track the board live. Click a point on the paper to print its board and arm position."""
 
     window = "Board tracking"
@@ -330,7 +331,7 @@ def run_tracking(source, wrist_source=None, wrist_tracker=None, *, pickup_pixel=
                 if not (0 <= pickup_pixel[0] < wrist_frame.shape[1]
                         and 0 <= pickup_pixel[1] < wrist_frame.shape[0]):
                     raise ValueError("Pickup pixel is outside the wrist camera frame")
-                draw_pickup_alignment(wrist_frame, pickup_pixel, grasp_z_mm)
+                draw_pickup_alignment(wrist_frame, pickup_pixel, grasp_z_mm, wrist_color=wrist_color)
             else:
                 wrist_tags, height_mm = wrist_tracker.update(wrist_frame)
                 draw_tags(wrist_frame, wrist_tags)
@@ -424,6 +425,13 @@ def main():
             parser.error("could not load wrist calibration: {}".format(error))
         wrist_tracker = WristTracker(calibration, args.wrist_offset_mm)
 
+    wrist_color = None
+    if args.pickup_pixel is not None:
+        try:
+            wrist_color = load_wrist_color(args.wrist_camera)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+
     source = FrameSource(args.camera, args.image)
     wrist_source = None
     try:
@@ -436,7 +444,7 @@ def main():
                 wrist_source = FrameSource(args.wrist_camera)
             run_tracking(source, wrist_source, wrist_tracker, pickup_pixel=args.pickup_pixel,
                          grasp_z_mm=args.grasp_z_mm, piece_top_mm=args.piece_top_mm,
-                         identify_pieces=args.pieces, use_tag_pose=args.tag_pose)
+                         identify_pieces=args.pieces, use_tag_pose=args.tag_pose, wrist_color=wrist_color)
     except ValueError as error:
         if wrist_source is None:
             raise

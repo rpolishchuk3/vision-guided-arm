@@ -116,8 +116,8 @@ a gripper camera, MG996 servos everywhere and a C++ firmware, none of which is c
 
 ## Lab machine setup
 
-- Linux. The ESP32 is on `/dev/ttyACM0`. Older scripts and the GUI still default to COM10, so
-  pass `--port /dev/ttyACM0` or pick the port in the GUI.
+- Linux. The ESP32 is on `/dev/ttyACM0`. Robot Arm Control defaults to this port on Linux.
+  Pass `--port /dev/ttyACM0` to scripts that still default to COM10.
 - System Python has no pip (PEP 668). Activate the venv first: `source .venv/bin/activate`. It was
   made with `--system-site-packages` and has mpremote and pyserial. It is git-ignored.
 - Upload firmware with `python scripts/upload_esp32.py --port /dev/ttyACM0`.

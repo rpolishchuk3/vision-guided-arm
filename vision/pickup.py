@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 
 from config import vision_config as cfg
+from vision.wrist_profile import WristColor
 
 
 @dataclass(frozen=True)
@@ -26,12 +27,73 @@ class OrangeTargetUnavailable(ValueError):
     """The wrist could not measure a stable orange center."""
 
 
-def orange_mask(hsv):
+def sample_wrist_color(frames, pixel):
+    """Estimate HSV limits from the interior of a stationary handle."""
+
+    x, y = pixel
+    radius = cfg.PICKUP_COLOR_PATCH_RADIUS_PX
+    samples = []
+    for frame in frames:
+        height, width = frame.shape[:2]
+        if not (radius <= x < width - radius and radius <= y < height - radius):
+            raise ValueError("Click inside the orange handle, away from its edge.")
+        patch = frame[y - radius:y + radius + 1, x - radius:x + radius + 1]
+        samples.append(cv2.cvtColor(patch, cv2.COLOR_BGR2HSV).reshape(-1, 3))
+    if not samples:
+        raise ValueError("Wait for the wrist preview to collect frames.")
+
+    pixels = np.concatenate(samples).astype(int)
+    usable = pixels[(pixels[:, 1] >= cfg.PICKUP_COLOR_MIN_SATURATION)
+                    & (pixels[:, 2] >= cfg.PICKUP_COLOR_MIN_VALUE)]
+    if len(usable) < len(pixels) / 2:
+        raise ValueError("Sample a colored part of the handle away from glare or shadow.")
+
+    # Unwrap hue around the most common shade so nearby hues across red stay close together.
+    reference = int(np.argmax(np.bincount(usable[:, 0])))
+    usable[:, 0] = (usable[:, 0] - reference + 90) % 180 - 90
+    lower, upper = np.percentile(usable, cfg.PICKUP_COLOR_PERCENTILES, axis=0)
+    if upper[0] - lower[0] > cfg.PICKUP_COLOR_MAX_HUE_SPREAD:
+        raise ValueError("Click a uniform part of the orange handle.")
+
+    hue_margin, saturation_margin, value_margin = cfg.PICKUP_COLOR_MARGIN
+    low = ((reference + math.floor(lower[0]) - hue_margin) % 180,
+           max(cfg.PICKUP_COLOR_MIN_SATURATION, math.floor(lower[1]) - saturation_margin),
+           max(cfg.PICKUP_COLOR_MIN_VALUE, math.floor(lower[2]) - value_margin))
+    high = ((reference + math.ceil(upper[0]) + hue_margin) % 180, 255, 255)
+    return WristColor(low, high)
+
+
+def orange_mask(hsv, color=None):
     """Select vivid orange and faded colors close to the wrist handle's hue."""
+    if color is not None:
+        low, high = color.low_hsv, color.high_hsv
+        if low[0] <= high[0]:
+            mask = cv2.inRange(hsv, low, high)
+        else:
+            red_end = cv2.inRange(hsv, low, (179, *high[1:]))
+            red_start = cv2.inRange(hsv, (0, *low[1:]), high)
+            mask = cv2.bitwise_or(red_end, red_start)
+        # Remove isolated specks and fill pinholes in the binary mask.
+        return cv2.medianBlur(mask, 3)
+
     vivid_low = (*cfg.PICKUP_HSV_LOW[:2], cfg.PICKUP_WRIST_MIN_VALUE)
     vivid = cv2.inRange(hsv, vivid_low, cfg.PICKUP_HSV_HIGH)
     faded = cv2.inRange(hsv, cfg.PICKUP_FADED_HSV_LOW, cfg.PICKUP_FADED_HSV_HIGH)
     return cv2.bitwise_or(vivid, faded)
+
+
+def wrist_orange_mask(hsv, radius_px=None, *, color=None):
+    """Remove long thin regions while keeping solid, potentially clipped fragments."""
+
+    mask = orange_mask(hsv, color)
+    if radius_px is not None:
+        core_radius = max(1, round(radius_px * cfg.PICKUP_WRIST_CORE_RADIUS_FRACTION))
+    elif color is not None:
+        core_radius = cfg.PICKUP_WRIST_CORE_RADIUS_PX
+    else:
+        return mask
+    return cv2.morphologyEx(mask, cv2.MORPH_OPEN, circle_mask(core_radius),
+                            borderType=cv2.BORDER_CONSTANT, borderValue=0)
 
 
 def orange_blobs(mask, *, allow_clipped=False):
@@ -50,12 +112,12 @@ def orange_blobs(mask, *, allow_clipped=False):
         yield center, moments["m00"]
 
 
-def orange_centers(frame, radius_px=None):
+def orange_centers(frame, radius_px=None, *, color=None):
     """Return orange centers, using the top rim when its hover radius is known."""
     if radius_px is None:
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-        return [center for center, area in orange_blobs(orange_mask(hsv))]
-    return [(u, v) for u, v, radius in orange_rims(frame, radius_px, allow_edge=True)]
+        return [center for center, area in orange_blobs(wrist_orange_mask(hsv, color=color))]
+    return [(u, v) for u, v, radius in orange_rims(frame, radius_px, allow_edge=True, color=color)]
 
 
 def stable_orange_center(samples):
@@ -74,14 +136,20 @@ def stable_orange_center(samples):
     return center
 
 
-def coarse_orange_centers(frame, radius_px):
+def coarse_orange_centers(frame, radius_px, *, min_pixels=cfg.PICKUP_COARSE_MIN_PIXELS, color=None):
     """Find the visible portion of a plausible orange cylinder, including clipped blobs."""
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-    rim_area = math.pi * radius_px**2
-    minimum = rim_area * cfg.PICKUP_COARSE_MIN_AREA_FRACTION
-    maximum = rim_area * cfg.PICKUP_COARSE_MAX_AREA_FRACTION
-    mask = orange_mask(hsv)
-    return [center for center, area in orange_blobs(mask, allow_clipped=True) if minimum <= area <= maximum]
+    mask = wrist_orange_mask(hsv, radius_px, color=color)
+    centers, _largest_pixels = coarse_orange_patches(mask, min_pixels)
+    return centers
+
+
+def coarse_orange_patches(mask, min_pixels):
+    """Return qualifying centers and the largest patch's area before the cutoff."""
+    _count, _labels, stats, centers = cv2.connectedComponentsWithStats(mask)
+    areas = stats[1:, cv2.CC_STAT_AREA]
+    qualified = centers[1:][areas >= min_pixels]
+    return [tuple(center) for center in qualified], int(max(areas, default=0))
 
 
 def stable_wrist_target(rim_samples, coarse_samples=()):
@@ -95,10 +163,12 @@ def stable_wrist_target(rim_samples, coarse_samples=()):
     return WristTarget(stable_orange_center(coarse_samples), False)
 
 
-def orange_rims(frame, radius_px, other_radius_px=None, *, allow_edge=False):
+def orange_rims(frame, radius_px, other_radius_px=None, *, allow_edge=False, color=None):
     """Return (u, v, radius) for orange rims within the expected size range."""
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-    orange = orange_mask(hsv)
+    if other_radius_px is None:
+        other_radius_px = radius_px
+    orange = wrist_orange_mask(hsv, min(radius_px, other_radius_px), color=color)
     if cv2.countNonZero(orange) < cfg.PICKUP_MIN_AREA_PX:
         return []
     gray = cv2.medianBlur(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), 5)
@@ -106,8 +176,6 @@ def orange_rims(frame, radius_px, other_radius_px=None, *, allow_edge=False):
     # so we need to see the cylinder rim rather than take the whole blob centroid.
     support = cv2.dilate(orange, np.ones((3, 3), np.uint8))
     rim_image = cv2.bitwise_and(gray, gray, mask=support)
-    if other_radius_px is None:
-        other_radius_px = radius_px
     tolerance = cfg.PICKUP_RADIUS_TOLERANCE
     height, width = orange.shape
     smallest = max(2, math.floor(min(radius_px, other_radius_px) * (1 - tolerance)))

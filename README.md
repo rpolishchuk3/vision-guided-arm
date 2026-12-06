@@ -240,7 +240,7 @@ Run the main app from the repository root:
 python -m gui.robot_control
 ```
 
-Use **Connect**, then the joint sliders in PWM or calibrated degrees. Enable each joint at a pulse close to its physical position. Use the [standalone calibration app](tools/servo-calibration/README.md) to edit measured points. Both apps use `config/joint_calibration.json`. Reconnect the main app after saving new points.
+Robot Arm Control defaults to `/dev/ttyACM0` on Linux. Select a different port in **Serial port** if needed. Click **Connect**, then use the joint sliders in PWM or calibrated degrees. Enable each joint at a pulse close to its physical position. Use the [standalone calibration app](tools/servo-calibration/README.md) to edit measured points. Both apps use `config/joint_calibration.json`. Reconnect the main app after saving new points.
 
 ### Park the arm
 
@@ -284,7 +284,9 @@ A green marker indicates one target. Yellow markers show the candidates when sev
 
 With a saved handle radius, **Align XY** can start from a single partially visible orange patch. The preview shows it in yellow. Coarse moves are limited to 0.5 mm and hold the taught hover Z. A stable rim switches the controller to precise alignment, shown in green. Teach and final alignment use the rim, and the Z check requires the entire rim.
 
-In **Preview wrist**, turn on **Show orange mask** to inspect the color threshold. White pixels pass the threshold. The wrist detector accepts dark vivid orange and uses a narrower hue range for faded orange. A white patch with no rim lock indicates that color detection is working and the rim or saved radius still needs checking.
+In **Preview wrist**, turn on **Show orange mask** to inspect the filtered orange pixels. With a saved handle radius, the filter removes thin strips based on that radius. **Largest orange patch** shows the current pixel count of the largest connected patch after cleanup. It shows the count even below **Min orange pixels**, which defaults to 200 pixels at the camera's native resolution. Adjust the minimum in the preview and click **Save minimum** to keep it in the wrist profile. A patch can be clipped by the frame.
+
+To calibrate for your handle and lighting, click **Sample orange** and click a uniformly colored patch inside the top, away from the rim and glare. Keep the handle still while the preview settles. The preview samples recent frames, saves the resulting HSV range for that camera in `config/wrist_color.json`, and shows the cleaned mask. Teach and wrist alignment use the same range. **Reset orange** restores the default color filter for that camera.
 
 **Servo the arm to the orange center.** Close the setup preview to free the camera, then launch `python -m gui.robot_control`. **Wrist alignment** loads the saved camera index, **Pickup U**, **Pickup V**, and **Handle radius (px)**. If the radius is left empty, the GUI uses the center of the orange color blob.
 
@@ -292,7 +294,7 @@ In **Preview wrist**, turn on **Show orange mask** to inspect the color threshol
 2. Jog in X using **Jog +X** or **Jog −X**, wait for the arm to settle, and click **Teach** again. Then jog in Y using **Jog +Y** or **Jog −Y**, wait, and click **Teach** a third time. **Step (mm)** starts at 0.5 mm. If a jog produces too little movement for teaching, take another jog in the same direction while the orange top stays in view. Leave the piece in place through all three samples.
 3. At the taught hover Z and orientation, bring the arm within 15 mm of the first taught position with one orange target visible. Click **Align XY**. The arm limits each commanded correction to **Step (mm)**, checks the camera again after each move, and stops within 3 pixels or when it reaches the step limit. **Hold / cancel motion** stops the sequence. Lower to the known grasp Z using Cartesian control after alignment.
 
-After the third successful **Teach**, Robot Arm Control saves the hover pose, alignment mapping, camera settings, and step size to the local, Git-ignored file `config/wrist_profile.json`. It loads this file at startup and shows the saved hover pose. Use **Save** if you change the step size and want to keep it. Re-teach after changing the camera mount, camera resolution, pickup point, target radius, or arm calibration. **Reset** starts a new teaching session. The saved profile is replaced after all three new readings succeed.
+After the third successful **Teach**, Robot Arm Control saves the hover pose, alignment mapping, camera settings, step size, and minimum orange pixel count to the local, Git-ignored file `config/wrist_profile.json`. It loads this file at startup and shows the saved hover pose. Re-teach after changing the camera mount, camera resolution, pickup point, target radius, or arm calibration. **Reset** starts a new teaching session. The saved profile is replaced after all three new readings succeed.
 
 ### Two-camera approach and handoff
 
