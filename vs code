@@ -1,1 +1,7 @@
 https://prod.liveshare.vsengsaas.visualstudio.com/join?6B45D5F51E246FA65499478CE637EB26FAE8
+
+
+.\.venv\Scripts\python.exe -m vision.setup_wrist --camera 1
+
+
+.\.venv\Scripts\python.exe -m gui.robot_control
