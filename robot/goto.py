@@ -33,7 +33,8 @@ from config import goto_config as cfg
 from robot.kinematic_fit import board_point_to_arm
 from robot.pick_place import PlanError, inside_calibration, plan_park_return, plan_transit, solve_pose, tilt_deg
 from robot.teach_fit import load_teach_run
-from vision.board import cell_center_arm
+from vision.board import board_to_arm, cell_at_board, cell_center_arm
+from vision.camera import point_below
 
 
 ROLL_INDEX = 4      # S5, the wrist roll, in a tuple of S1 to S5 pulses
@@ -130,6 +131,52 @@ def plan_goto(kinematics, start_pwm, xyz, label="target"):
     if not inside_calibration(kinematics, pulses[-1]):
         warnings.append("Some joints at the target are outside their measured calibration points.")
     return GotoPlan(pitch, pulses, labels, warnings)
+
+
+@dataclass(frozen=True)
+class ClickPoint:
+    pixel: tuple            # clicked pixel (u, v)
+    board_mm: tuple         # point on the paper under the click, board x and y
+    arm_mm: tuple           # the same point in the arm frame, x and y
+    cell: tuple             # (row, col) of the cell it is in, or None outside the grid
+
+    def describe(self):
+        if self.cell is None:
+            where = "outside the grid"
+        else:
+            where = "cell ({}, {})".format(self.cell[0], self.cell[1])
+        return "Click at pixel ({:.0f}, {:.0f}): {}, board ({:.1f}, {:.1f}) mm, arm x {:.1f} y {:.1f} mm.".format(
+            self.pixel[0], self.pixel[1], where, self.board_mm[0], self.board_mm[1], self.arm_mm[0], self.arm_mm[1])
+
+
+def click_on_paper(camera, u, v):
+    """The point on the paper (z = 0) seen at pixel (u, v). A click always means this point: the
+    target height is added above its x and y afterwards. Intersecting the ray at the target
+    height instead would move the point sideways, because the camera looks at the board
+    obliquely."""
+
+    board_x, board_y = point_below(camera, u, v, 0.0)
+    arm_x, arm_y = board_to_arm(board_x, board_y)
+    return ClickPoint((float(u), float(v)), (board_x, board_y), (arm_x, arm_y), cell_at_board(board_x, board_y))
+
+
+class LatestClick:
+    """Holds only the newest click. The target prompt discards clicks made before it, for example
+    during a move or a question, so an old click is never taken as the next target."""
+
+    def __init__(self):
+        self.click = None
+
+    def put(self, click):
+        self.click = click
+
+    def discard(self):
+        self.click = None
+
+    def take(self):
+        click = self.click
+        self.click = None
+        return click
 
 
 def plan_park_pulses(kinematics, start_pwm):

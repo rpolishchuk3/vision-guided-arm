@@ -5,16 +5,23 @@ import sys
 import tempfile
 import unittest
 
+import numpy as np
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from config import goto_config as cfg
-from robot.goto import (CorrectionTable, GotoError, ROLL_INDEX, ServoSettings, TagOffset, correction_step,
-                        fit_tag_offset, horizontal_length, length, load_table, load_tag_offset, plan_correction,
+from robot.goto import (CorrectionTable, GotoError, LatestClick, ROLL_INDEX, ServoSettings, TagOffset,
+                        click_on_paper, correction_step, fit_tag_offset, horizontal_length, length, load_table, load_tag_offset, plan_correction,
                         plan_goto, plan_park_pulses, save_table, servo, subtract, table_entry, train_targets)
 from robot.goto_session import GotoSession, HoldRequested
 from robot.goto_sim import SimArm, SimClock, SimEye
 from robot.pick_place import park_pwm
-from vision.board import cell_center_arm
+from config import vision_config
+from vision.board import arm_to_board, cell_center_arm, cell_center_board
+from vision.camera import CameraModel, point_below, project_board_point
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import goto_point
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -170,6 +177,66 @@ class PlanTests(unittest.TestCase):
         for step_pwm in plan_park_pulses(arm.kinematics, arm.joint_pwm()):
             arm.start_move(step_pwm)
         self.assertEqual(arm.pwm[ROLL_INDEX], 1135)
+
+
+def oblique_camera():
+    """The overhead camera, 466.7 mm up and tilted 15 degrees, so a point 60 mm above the paper
+    appears well away from the paper point below it."""
+
+    angle = math.radians(15.0)
+    tilt = np.array([[1.0, 0.0, 0.0],
+                     [0.0, math.cos(angle), -math.sin(angle)],
+                     [0.0, math.sin(angle), math.cos(angle)]])
+    rotation = tilt @ np.diag([-1.0, -1.0, 1.0])
+    position = np.array([[60.0], [-40.0], [-vision_config.CAMERA_HEIGHT_MM]])
+    matrix = np.array([[660.0, 0.0, 320.0], [0.0, 660.0, 240.0], [0.0, 0.0, 1.0]])
+    return CameraModel(matrix, rotation, -rotation @ position, position)
+
+
+class TargetTests(unittest.TestCase):
+    def test_clicking_a_cell_centre_gives_its_arm_point(self):
+        camera = oblique_camera()
+        for row in range(3):
+            for col in range(3):
+                board_x, board_y = cell_center_board(row, col)
+                u, v = project_board_point(camera, board_x, board_y, 0.0)
+                click = click_on_paper(camera, u, v)
+                expected = cell_center_arm(row, col)
+                self.assertLess(horizontal_length(subtract(click.arm_mm + (0.0,), expected + (0.0,))), 1.0)
+                self.assertEqual(click.cell, (row, col))
+                self.assertIn("cell ({}, {})".format(row, col), click.describe())
+
+    def test_the_click_ray_at_the_target_height_would_miss(self):
+        # Why the click must meet the paper: at 60 mm the same pixel is far from the cell centre
+        camera = oblique_camera()
+        board_x, board_y = cell_center_board(1, 1)
+        u, v = project_board_point(camera, board_x, board_y, 0.0)
+        high_x, high_y = point_below(camera, u, v, 60.0)
+        self.assertGreater(math.sqrt((high_x - board_x)**2 + (high_y - board_y)**2), 5.0)
+
+    def test_typed_cells_are_the_configured_cell_centres(self):
+        center = vision_config.BOARD_CENTER_ARM_MM
+        cell = vision_config.CELL_MM
+        parsed, problem = goto_point.parse_target("1 1", 60.0)
+        self.assertIsNone(problem)
+        self.assertEqual(parsed[1], (center[0], center[1], 60.0))
+        parsed, problem = goto_point.parse_target("0 0", 60.0)
+        self.assertEqual(parsed[1], (center[0] + cell, center[1] + cell, 60.0))
+        # With the measured board: (139, 0) and (197, 58)
+        self.assertEqual(goto_point.parse_target("1 1", 60.0)[0][1][:2], (139.0, 0.0))
+        self.assertEqual(goto_point.parse_target("0 0", 60.0)[0][1][:2], (197.0, 58.0))
+        self.assertEqual(arm_to_board(197.0, 58.0), cell_center_board(0, 0))
+
+    def test_only_the_newest_click_after_the_prompt_is_taken(self):
+        clicks = LatestClick()
+        clicks.put("made during a move")
+        # The target prompt forgets it
+        clicks.discard()
+        self.assertIsNone(clicks.take())
+        clicks.put("first")
+        clicks.put("second")
+        self.assertEqual(clicks.take(), "second")
+        self.assertIsNone(clicks.take())
 
 
 class SessionTests(unittest.TestCase):

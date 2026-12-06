@@ -36,14 +36,14 @@ import cv2
 
 from config import goto_config as cfg
 from config import vision_config
-from robot.goto import (GotoError, load_table, load_tag_offset, plan_park_pulses, save_table, tag_center_arm,
-                        median_point, train_targets, CorrectionTable)
+from robot.goto import (GotoError, LatestClick, click_on_paper, load_table, load_tag_offset, plan_park_pulses,
+                        save_table, tag_center_arm, median_point, train_targets, CorrectionTable)
 from robot.goto_session import GotoSession, HoldRequested
 from robot.pick_place import PlanError
 from vision import board as board_geometry
 from vision import cameras
 from vision.board import cell_center_arm
-from vision.camera import estimate_camera, point_below, project_board_point, tag_pose_board
+from vision.camera import estimate_camera, project_board_point, tag_pose_board
 from vision.markers import BOARD_TAG_IDS, board_tags_only, create_detector, detect_tags
 
 
@@ -56,6 +56,8 @@ GREEN = (0, 255, 0)
 RED = (0, 0, 255)
 YELLOW = (0, 255, 255)
 CYAN = (255, 255, 0)
+MAGENTA = (255, 0, 255)
+GREY = (160, 160, 160)
 
 
 def parse_arguments(argv):
@@ -85,7 +87,8 @@ class CameraEye:
         self.window = "Go to point (overhead camera {})".format(self.index)
         self.frame = None
         self.hold_flag = False
-        self.clicks = []
+        self.clicks = LatestClick()
+        self.click_marks = []       # recent ClickPoints, drawn on the image
         self.target = None
         self.measured = None
         self.command = None
@@ -128,15 +131,22 @@ class CameraEye:
     def on_mouse(self, event, x, y, flags, param):
         if event != cv2.EVENT_LBUTTONDOWN:
             return
-        # The clicked pixel is a point on the paper
-        board_x, board_y = point_below(self.camera, x, y, 0.0)
-        arm_x, arm_y = self.board_to_arm(board_x, board_y)
-        self.clicks.append((arm_x, arm_y))
+        # The clicked pixel is a point on the paper (z = 0). The target height goes above it later.
+        click = click_on_paper(self.camera, x, y)
+        print("\n" + click.describe())
+        self.clicks.put(click)
+        self.click_marks.append(click)
+        # Only the last few clicks are drawn
+        if len(self.click_marks) > cfg.CLICK_MARKS_SHOWN:
+            self.click_marks.pop(0)
+
+    def discard_clicks(self):
+        """Forget clicks made before now, for example during a move or a question."""
+        self.clicks.discard()
 
     def take_click(self):
-        if not self.clicks:
-            return None
-        return self.clicks.pop(0)
+        """The newest click since discard_clicks as a ClickPoint, or None."""
+        return self.clicks.take()
 
     def tag_center(self, frame):
         """Tag 4 centre in the arm frame in one frame, or None."""
@@ -151,7 +161,26 @@ class CameraEye:
 
     def draw(self, frame):
         image = frame.copy()
+        # Clicked points on the paper, the newest brightest, labelled with their cell
+        for number, click in enumerate(self.click_marks):
+            pixel = (int(round(click.pixel[0])), int(round(click.pixel[1])))
+            if number == len(self.click_marks) - 1:
+                color = MAGENTA
+            else:
+                color = GREY
+            cv2.circle(image, pixel, 6, color, 2)
+            if click.cell is not None:
+                text = "{},{}".format(click.cell[0], click.cell[1])
+            else:
+                text = "off grid"
+            cv2.putText(image, text, (pixel[0] + 8, pixel[1] + 18), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1)
         if self.target is not None:
+            # The target's point on the paper, joined to the target cross drawn at its height, which
+            # appears shifted because the camera looks obliquely
+            paper = self.arm_to_pixel((self.target[0], self.target[1], cfg.BOARD_SURFACE_Z_MM))
+            raised = self.arm_to_pixel(self.target)
+            cv2.drawMarker(image, paper, GREEN, cv2.MARKER_TILTED_CROSS, 12, 1)
+            cv2.line(image, paper, raised, GREEN, 1)
             u, v = self.arm_to_pixel(self.target)
             cv2.drawMarker(image, (u, v), GREEN, cv2.MARKER_CROSS, 30, 2)
             cv2.putText(image, "target", (u + 10, v - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, GREEN, 2)
@@ -222,6 +251,9 @@ class Terminal:
         """A typed line, or ("click", (x, y)) when accept_click and the board was clicked."""
 
         print(prompt, end="", flush=True)
+        if accept_click:
+            # Clicks made while the arm moved or a question waited are not targets
+            self.eye.discard_clicks()
         while True:
             self.eye.pump()
             if self.eye.hold_requested():
@@ -230,7 +262,6 @@ class Terminal:
             if accept_click:
                 click = self.eye.take_click()
                 if click is not None:
-                    print("(clicked)")
                     return ("click", click)
             # select with no timeout only says whether a typed line is waiting
             readable = select.select([sys.stdin], [], [], 0.0)[0]
@@ -310,9 +341,15 @@ def interactive(session, terminal, eye_has_clicks):
     while True:
         line = terminal.wait_line("Target: ", accept_click=eye_has_clicks)
         if isinstance(line, tuple):
-            x, y = line[1]
-            label = "click ({:.0f}, {:.0f})".format(x, y)
+            click = line[1]
+            x, y = click.arm_mm
+            if click.cell is None:
+                label = "click ({:.0f}, {:.0f})".format(x, y)
+            else:
+                label = "click ({:.0f}, {:.0f}) in cell {},{}".format(x, y, click.cell[0], click.cell[1])
+            # The clicked point is on the paper. The target is the height above it.
             target = (x, y, cfg.BOARD_SURFACE_Z_MM + height)
+            print("Target {}: ({:.1f}, {:.1f}, {:.1f}) mm.".format(label, target[0], target[1], target[2]))
         else:
             text = line.strip().lower()
             if text == "":
@@ -338,6 +375,7 @@ def interactive(session, terminal, eye_has_clicks):
                 print(problem)
                 continue
             label, target = parsed
+            print("Target {}: ({:.1f}, {:.1f}, {:.1f}) mm.".format(label, target[0], target[1], target[2]))
         try:
             session.go(target, label, use_table=session.table is not None)
         except GotoError as exc:

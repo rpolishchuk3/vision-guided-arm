@@ -82,3 +82,6 @@ TABLE_FILE = "goto_correction.json"
 
 # Table entries closer together than this in height belong to the same layer
 TABLE_LAYER_TOLERANCE_MM = 5.0
+
+# How many recent clicks stay drawn on the goto_point camera image
+CLICK_MARKS_SHOWN = 3
