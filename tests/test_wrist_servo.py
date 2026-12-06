@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -24,6 +25,8 @@ class WristServoTests(unittest.TestCase):
         servo.observe = Mock(return_value=(100.0, 110.0))
         servo.frame_size = (640, 480)
         servo.step_mm = Mock(return_value=0.25)
+        servo.offset_entry = Mock()
+        servo.offset_entry.get.return_value = "95"
         servo.remaining = 0
         servo.mapping = None
         servo.capture = None
@@ -52,10 +55,11 @@ class WristServoTests(unittest.TestCase):
         servo = object.__new__(WristServo)
         servo.fields = [Mock() for index in range(4)]
         servo.step_entry = Mock()
+        servo.offset_entry = Mock()
         servo.message = Mock()
         hover = HoverPose((180.0, 10.0, 50.0), -90.0, 0.0)
         alignment = WristAlignment(hover, ((-0.1, 0.0), (0.0, -0.1)))
-        profile = WristProfile(1, (110, 120), 20.0, (640, 480), 0.25, alignment)
+        profile = WristProfile(1, (110, 120), 20.0, (640, 480), 0.25, alignment, 94.5)
 
         with patch("gui.wrist_servo.load_wrist_profile", return_value=profile):
             servo.load()
@@ -66,7 +70,36 @@ class WristServoTests(unittest.TestCase):
         np.testing.assert_array_equal(servo.mapping, alignment.mapping)
         servo.fields[1].insert.assert_called_once_with(0, "110")
         servo.step_entry.insert.assert_called_once_with(0, "0.25")
+        servo.offset_entry.insert.assert_called_once_with(0, "94.5")
         self.assertIn("Saved calibration loaded", servo.message.set.call_args.args[0])
+
+    def test_offset_defaults_for_old_profiles_and_can_be_saved_without_teaching(self):
+        hover = HoverPose((180.0, 10.0, 50.0), -90.0, 0.0)
+        alignment = WristAlignment(hover, ((-0.1, 0.0), (0.0, -0.1)))
+        profile = WristProfile(1, (110, 120), 20.0, (640, 480), 0.25, alignment)
+        servo = object.__new__(WristServo)
+        servo.remaining = 0
+        servo.mapping = None
+        servo.message = Mock()
+        servo.offset_entry = Mock()
+        servo.offset_entry.get.return_value = "94,5"
+        servo.step_mm = Mock(return_value=0.25)
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "wrist_profile.json"
+            save_wrist_profile(profile, path)
+            data = json.loads(path.read_text(encoding="utf-8"))
+            del data["camera_above_tcp_mm"]
+            path.write_text(json.dumps(data), encoding="utf-8")
+            self.assertEqual(load_wrist_profile(path).camera_above_tcp_mm, 95)
+            with patch("gui.wrist_servo.load_wrist_profile", side_effect=lambda: load_wrist_profile(path)), patch(
+                "gui.wrist_servo.save_wrist_profile", side_effect=lambda updated: save_wrist_profile(updated, path)
+            ):
+                servo.save()
+            saved = load_wrist_profile(path)
+
+        self.assertEqual(saved.camera_above_tcp_mm, 94.5)
+        self.assertEqual(saved.alignment, alignment)
 
     def test_alignment_moves_toward_target_with_bounded_xy_and_stops_at_pickup(self):
         servo = object.__new__(WristServo)

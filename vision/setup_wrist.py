@@ -1,12 +1,17 @@
 """Preview and align the wrist camera without an overhead camera."""
 
 import argparse
+from dataclasses import replace
 import math
+from pathlib import Path
 
 import cv2
 
 from config import vision_config as cfg
+from config.motion_config import HANDLE_TOP_MM
+from vision.rim_depth import RimDepthCheck
 from vision.viewer import FrameSource, display_scale, draw_pickup_alignment, draw_text, show
+from vision.wrist import WristCalibration
 from vision.wrist_profile import PROFILE_PATH, WristProfile, load_wrist_profile, save_wrist_profile
 
 
@@ -16,6 +21,12 @@ def main():
     parser.add_argument("--pickup-pixel", type=int, nargs=2, metavar=("U", "V"),
                         help="previous pickup pixel in native camera coordinates")
     parser.add_argument("--handle-radius-px", type=float, help="previous orange top radius at hover")
+    parser.add_argument("--calibration", type=Path, help="wrist lens calibration .npz for visual Z checks")
+    parser.add_argument("--camera-above-tcp-mm", type=float,
+                        help=f"lens height minus grip point height (saved value or "
+                             f"{cfg.WRIST_CAMERA_ABOVE_TCP_MM:g} mm by default)")
+    parser.add_argument("--target-z-mm", type=float, help="desired jaw grip height above the table")
+    parser.add_argument("--piece-top-mm", type=float, default=HANDLE_TOP_MM, help="cylinder top height above the table")
     args = parser.parse_args()
     if args.handle_radius_px is not None and not (
         math.isfinite(args.handle_radius_px) and args.handle_radius_px >= cfg.PICKUP_MIN_RADIUS_PX
@@ -31,6 +42,23 @@ def main():
     if camera is None:
         camera = profile.camera if profile is not None else cfg.WRIST_CAMERA_INDEX
     saved = profile if profile is not None and profile.camera == camera else None
+    offset = args.camera_above_tcp_mm
+    if offset is None:
+        offset = saved.camera_above_tcp_mm if saved is not None else cfg.WRIST_CAMERA_ABOVE_TCP_MM
+    if not math.isfinite(offset):
+        parser.error("--camera-above-tcp-mm must be finite")
+    depth_check = None
+    if args.calibration is not None or args.target_z_mm is not None:
+        if args.calibration is None or args.target_z_mm is None or not all(
+            math.isfinite(value) and value >= 0 for value in (args.target_z_mm, args.piece_top_mm)
+        ):
+            parser.error("Z checks require --calibration and a nonnegative --target-z-mm and piece top height")
+        try:
+            calibration = WristCalibration.load(args.calibration)
+            depth_check = RimDepthCheck(calibration, offset, args.piece_top_mm, args.target_z_mm)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            parser.error(f"Could not set up wrist Z check: {exc}")
+
     pickup_pixel = tuple(args.pickup_pixel) if args.pickup_pixel is not None else None
     radius_px = args.handle_radius_px
     if saved is not None:
@@ -40,8 +68,12 @@ def main():
             radius_px = saved.radius
 
     window = "Wrist camera setup"
-    source = FrameSource(camera, frame_size=saved.frame_size if saved is not None else None)
+    requested_size = saved.frame_size if saved is not None else None
+    if depth_check is not None:
+        requested_size = depth_check.calibration.frame_size
+    source = FrameSource(camera, frame_size=requested_size)
     scale = 1.0
+    depth_status = "z: check height while stopped" if depth_check is not None else ""
 
     def select_pickup(event, x, y, flags, param):
         nonlocal pickup_pixel, radius_px
@@ -74,22 +106,30 @@ def main():
                 raise SystemExit("Handle radius is too large for the wrist frame.")
 
             scale = display_scale(frame)
-            draw_pickup_alignment(frame, aim, grasp_z_mm=None, radius_px=radius_px)
             label = "Left click center | Right click rim"
             if radius_px is not None:
                 label = "Pickup ({}, {}) | Radius {:.1f} px".format(*aim, radius_px)
-            draw_text(frame, ["", "{}x{} | {} | s: save | q: quit".format(width, height, label)])
-            show(window, frame, scale)
+            image = frame.copy()
+            draw_pickup_alignment(image, aim, grasp_z_mm=None, radius_px=radius_px)
+            draw_text(image, ["", "{}x{} | {} | s: save | q: quit".format(width, height, label), depth_status])
+            show(window, image, scale)
             key = cv2.waitKey(30) & 0xFF
+            if key == ord("z") and depth_check is not None:
+                try:
+                    measured_z, delta_mm = depth_check.correction(frame, radius_px)
+                    depth_status = f"Estimated Z {measured_z:.1f} mm | correction {delta_mm:+.1f} mm"
+                except ValueError as exc:
+                    depth_status = str(exc)
+                print(depth_status, flush=True)
             if key == ord("s"):
                 if pickup_pixel is None:
                     print("Click the center to set the pickup point first.", flush=True)
                     continue
-                current = WristProfile(camera, pickup_pixel, radius_px, frame_size)
+                step = profile.step_mm if profile is not None else 0.5
+                current = WristProfile(camera, pickup_pixel, radius_px, frame_size, step,
+                                       camera_above_tcp_mm=offset)
                 if profile is not None and current.settings == profile.settings and frame_size == profile.frame_size:
-                    current = profile
-                elif profile is not None:
-                    current = WristProfile(camera, pickup_pixel, radius_px, frame_size, profile.step_mm)
+                    current = replace(profile, camera_above_tcp_mm=offset)
                 try:
                     save_wrist_profile(current)
                 except (OSError, ValueError) as exc:

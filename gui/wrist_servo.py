@@ -1,10 +1,11 @@
 """Closed-loop XY alignment at a taught wrist hover pose."""
 
+from dataclasses import replace
 import math
 import tkinter as tk
 from tkinter import ttk
 
-from config.vision_config import PICKUP_MIN_RADIUS_PX, WRIST_CAMERA_INDEX
+from config.vision_config import PICKUP_MIN_RADIUS_PX, WRIST_CAMERA_ABOVE_TCP_MM, WRIST_CAMERA_INDEX
 from vision.wrist_profile import HoverPose, WristAlignment, WristProfile, load_wrist_profile, save_wrist_profile
 
 
@@ -31,6 +32,10 @@ class WristServo(ttk.LabelFrame):
             entry.insert(0, default)
             entry.pack(side='left', padx=(4, 8))
             self.fields.append(entry)
+        ttk.Label(row, text='Lens above grip (mm)').pack(side='left')
+        self.offset_entry = ttk.Entry(row, width=6)
+        self.offset_entry.insert(0, f'{WRIST_CAMERA_ABOVE_TCP_MM:g}')
+        self.offset_entry.pack(side='left', padx=(4, 8))
         buttons = ttk.Frame(self)
         buttons.pack(fill='x', pady=(4, 0))
         ttk.Label(buttons, text='Step (mm)').pack(side='left')
@@ -61,6 +66,8 @@ class WristServo(ttk.LabelFrame):
             for field, value in zip(self.fields + [self.step_entry], (*camera_fields, profile.step_mm)):
                 field.delete(0, tk.END)
                 field.insert(0, str(value))
+            self.offset_entry.delete(0, tk.END)
+            self.offset_entry.insert(0, f'{profile.camera_above_tcp_mm:g}')
             self.frame_size = profile.frame_size
             if profile.alignment is None:
                 self.message.set('Wrist camera settings loaded. Teach three hover positions once.')
@@ -83,19 +90,28 @@ class WristServo(ttk.LabelFrame):
     def save(self):
         if self.remaining:
             return
-        if self.mapping is None:
-            self.message.set('Finish the three Teach readings before saving alignment.')
-            return
         try:
+            offset = float(self.offset_entry.get().strip().replace(',', '.'))
+            if not math.isfinite(offset):
+                raise ValueError('Enter a finite lens-to-grip offset in millimeters.')
+            step = self.step_mm()
+            if self.mapping is None:
+                saved = load_wrist_profile()
+                if saved is None:
+                    self.message.set('Save the pickup point in wrist setup or finish Teach first.')
+                    return
+                save_wrist_profile(replace(saved, step_mm=step, camera_above_tcp_mm=offset))
+                self.message.set('Lens offset and jog step saved.')
+                return
             settings = self.settings()
             if settings != self.taught_settings:
                 raise ValueError('Camera settings changed. Restore them or reset and teach again.')
             mapping = tuple(tuple(float(value) for value in row) for row in self.mapping)
             alignment = WristAlignment(self.reference, mapping)
-            save_wrist_profile(WristProfile(*settings, self.frame_size, self.step_mm(), alignment))
+            save_wrist_profile(WristProfile(*settings, self.frame_size, step, alignment, offset))
             self.message.set(self.ready_message('Calibration ready and saved'))
         except (OSError, ValueError) as exc:
-            self.message.set(f'Calibration ready for this session. Could not save: {exc}')
+            self.message.set(f'Could not save wrist settings: {exc}')
 
     def settings(self):
         camera, u, v = (int(field.get()) for field in self.fields[:3])

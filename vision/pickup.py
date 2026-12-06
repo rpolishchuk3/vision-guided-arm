@@ -34,10 +34,15 @@ def orange_blobs(hsv):
 
 def orange_centers(frame, radius_px=None):
     """Return orange centers, using the top rim when its hover radius is known."""
-    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
     if radius_px is None:
+        hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
         return [center for center, area in orange_blobs(hsv)]
+    return [(u, v) for u, v, radius in orange_rims(frame, radius_px)]
 
+
+def orange_rims(frame, radius_px, other_radius_px=None):
+    """Return (u, v, radius) for orange rims within the expected size range."""
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
     orange = cv2.inRange(hsv, cfg.PICKUP_HSV_LOW, cfg.PICKUP_HSV_HIGH)
     if cv2.countNonZero(orange) < cfg.PICKUP_MIN_AREA_PX:
         return []
@@ -46,16 +51,22 @@ def orange_centers(frame, radius_px=None):
     # so we need to see the cylinder rim rather than take the whole blob centroid.
     support = cv2.dilate(orange, np.ones((3, 3), np.uint8))
     gray = cv2.bitwise_and(gray, gray, mask=support)
-    tolerance = cfg.PICKUP_RADIUS_TOLERANCE * radius_px
+    if other_radius_px is None:
+        other_radius_px = radius_px
+    tolerance = cfg.PICKUP_RADIUS_TOLERANCE
+    height, width = orange.shape
+    smallest = max(2, math.floor(min(radius_px, other_radius_px) * (1 - tolerance)))
+    largest = min(min(height, width) // 2 - 1, math.ceil(max(radius_px, other_radius_px) * (1 + tolerance)))
+    if smallest >= largest:
+        return []
     circles = cv2.HoughCircles(
-        gray, cv2.HOUGH_GRADIENT, 1, radius_px,
+        gray, cv2.HOUGH_GRADIENT, 1, min(radius_px, other_radius_px),
         param1=cfg.PICKUP_RIM_EDGE_THRESHOLD, param2=cfg.PICKUP_RIM_VOTE_THRESHOLD,
-        minRadius=max(2, math.floor(radius_px - tolerance)), maxRadius=math.ceil(radius_px + tolerance))
+        minRadius=smallest, maxRadius=largest)
     if circles is None:
         return []
 
-    height, width = orange.shape
-    centers = []
+    rims = []
     for u, v, radius in circles[0]:
         if u - radius < 0 or v - radius < 0 or u + radius >= width or v + radius >= height:
             continue
@@ -65,8 +76,8 @@ def orange_centers(frame, radius_px=None):
         disk = circle_mask(inner)
         fraction = cv2.countNonZero(cv2.bitwise_and(local, disk)) / cv2.countNonZero(disk)
         if fraction >= cfg.PICKUP_ORANGE_COVERAGE:
-            centers.append((float(u), float(v)))
-    return centers
+            rims.append((float(u), float(v), float(radius)))
+    return rims
 
 
 def circle_mask(radius):

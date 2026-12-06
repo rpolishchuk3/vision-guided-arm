@@ -16,6 +16,7 @@ from vision import board as board_geometry
 from vision.camera import locate_effector, point_below
 from vision.markers import board_tags_only, create_detector, detect_tags
 from vision.pickup import colored_pieces, orange_centers
+from vision.rim_depth import RimDepthCheck
 from vision.tracker import BoardTracker
 from vision.wrist import WristCalibration, WristTracker
 
@@ -191,6 +192,19 @@ class VisionTests(unittest.TestCase):
         self.assertEqual(len(centers), 1)
         self.assertLess(distance(centers[0], (95.0, 90.0)), 3.0)
         self.assertGreater(distance(orange_centers(frame)[0], (95.0, 90.0)), 10.0)
+
+    def test_wrist_rim_depth_reports_downward_correction_from_orange_top(self):
+        frame = np.zeros((180, 240, 3), np.uint8)
+        cv2.circle(frame, (120, 90), 26, (0, 165, 255), -1, cv2.LINE_AA)
+        matrix = np.array([[400., 0., 120.], [0., 400., 90.], [0., 0., 1.]])
+        calibration = WristCalibration(matrix, np.zeros(5), (240, 180))
+        # A 26 px rim gives 100 mm of lens-to-top distance and a 40 mm grip Z.
+        check = RimDepthCheck(calibration, camera_above_tcp_mm=80.0, piece_top_mm=20.0, target_z_mm=30.0)
+        measured, delta = check.correction(frame, hover_radius=25.0)
+        self.assertAlmostEqual(measured, 40.0, delta=5.0)
+        self.assertAlmostEqual(delta, -10.0, delta=5.0)
+        with self.assertRaisesRegex(ValueError, "resolution"):
+            check.correction(frame[:, :220])
 
     def test_wrist_height_fuses_with_overhead_xy_and_clears_on_occlusion(self):
         wrist_scene = Scene((110.0, 120.0, -100.0))

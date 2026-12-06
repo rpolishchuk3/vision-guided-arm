@@ -299,6 +299,18 @@ To set the crosshair, manually center the jaws over a piece at the intended hove
 
 The viewer displays the alignment. Use the Cartesian controls to position the arm and descend after aligning.
 
+### Checking grasp Z from the orange rim
+
+After **Align XY**, the wrist preview can estimate the actual grip height and report the remaining correction to an entered Z. Use the same wrist camera, focus, and resolution as the lens calibration. With the camera looking straight down, measure the vertical distance from the grip point between the jaws to the camera lens center. Use a positive value if the lens is above the grip point.
+
+In Robot Arm Control, set **Lens above grip (mm)** under **Wrist alignment** and click **Save**. The default is 95 mm. The wrist preview uses the saved value for that camera. Changing this offset leaves the XY Teach calibration available.
+
+```bash
+python3 -m vision.setup_wrist --calibration wrist_camera.npz --target-z-mm 13
+```
+
+Use `--camera-above-tcp-mm` to override the saved offset and `--piece-top-mm` if the orange top is at a different height from the configured 20 mm above the table. While the arm is stopped and the full rim is visible and in focus, press **Z** in the preview. A negative correction means lower the jaws. The preview estimates the correction from the 13 mm physical rim diameter. Verify it against a measured height before relying on it, then use Cartesian Control for any corrective move.
+
 ### Optional marker-based wrist Z
 
 The vision viewer combines the **overhead camera's gripper-tag image** with the **wrist camera's height above the board**. It uses the wrist height to correct the overhead X/Y estimate for perspective. The Z display is measured from the paper to the tool center point (TCP). To express it in the arm's table-based frame, add the height of the paper above the table.

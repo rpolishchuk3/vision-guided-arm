@@ -6,6 +6,9 @@ CAMERA_INDEX = 0
 # Default wrist camera index. The viewer can override it with --wrist-camera.
 WRIST_CAMERA_INDEX = 1
 
+# Vertical lens-to-grip offset with the wrist pointing down, measured in mm.
+WRIST_CAMERA_ABOVE_TCP_MM = 95.0
+
 # Orange cylinder segmentation in OpenCV HSV (H is 0–179).
 PICKUP_HSV_LOW = (5, 100, 70)
 PICKUP_HSV_HIGH = (25, 255, 255)
