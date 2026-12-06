@@ -75,8 +75,10 @@ class WristServo(ttk.LabelFrame):
         if pickup[0] >= frame.shape[1] or pickup[1] >= frame.shape[0]:
             raise ValueError('Pickup pixel is outside the wrist frame.')
         centers = orange_centers(frame)
-        if len(centers) != 1:
-            raise ValueError('Keep exactly one fully visible orange target in the wrist frame.')
+        if not centers:
+            raise ValueError('No orange target detected. Check that the whole orange top is in view and lit.')
+        if len(centers) > 1:
+            raise ValueError(f'{len(centers)} orange targets detected. Clear other orange objects from the view.')
         return centers[0]
 
     def release(self):
