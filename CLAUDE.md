@@ -73,9 +73,14 @@ MG996 servos everywhere and a C++ firmware, neither of which is current).
 - `robot/client.py`: non-blocking serial client for the ESP32 bridge. Call `poll()` regularly.
   It decodes every frame on a line (the bridge sometimes glues two together), and `Arm` checks a
   move that ends on the wrong pulses against a fresh pose before aborting.
-- `vision/cameras.py`: the overhead camera opens only with CAP_FIREWIRE (search of indices 0 to 3
-  for the one that sees tags 0 to 3, no fallback), the wrist camera with CAP_V4L2. Captures are
-  released at exit. `python -m vision.cameras [--wrist N]` checks which camera opens.
+- `vision/cameras.py`: the overhead camera opens only with CAP_FIREWIRE. The search skips 2 s of
+  dark warm-up frames, then keeps the index (0 to 3) showing the most board tags, index 0 when none
+  shows any. The wrist camera opens with CAP_V4L2. Captures are released at exit. Only one
+  program can hold the FireWire camera. `python -m vision.cameras [--wrist N]` shows the image.
+- The viewers (`vision/viewer.py` live, `--setup`, `--image`, and `vision.cameras`) always show
+  the image with 0 to 4 tags, list the visible tags, warn about missing ones and keep the last
+  good grid. Only goto_point, teach_points and calibrate_kinematics need all four tags, and only
+  before they move the arm.
 - `scripts/goto_point.py`: go to a typed cell or point, or a clicked board point, by a staged
   path, then correct with the overhead camera (half the error per step, height weighted 0.3,
   stop under 5 mm or after 6 corrections). The wrist roll is never commanded. The grip point is
