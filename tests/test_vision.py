@@ -17,7 +17,7 @@ from vision import board as board_geometry
 from vision.camera import locate_effector, point_below
 from vision.markers import board_tags_only, create_detector, detect_tags
 from vision.overhead_pickup import ApproachObservation, approach_correction, observe_approach
-from vision.pickup import colored_pieces, orange_centers
+from vision.pickup import colored_pieces, orange_centers, stable_orange_center
 from vision.rim_depth import RimDepthCheck
 from vision.tracker import BoardTracker
 from vision.wrist import WristCalibration, WristTracker
@@ -175,6 +175,15 @@ class VisionTests(unittest.TestCase):
         cv2.circle(frame, (179, 30), 12, (0, 140, 255), -1)
         self.assertEqual(orange_centers(frame), [(90.0, 60.0)])
         self.assertEqual(orange_centers(np.zeros_like(frame)), [])
+
+    def test_stable_wrist_center_rejects_ambiguity_or_movement(self):
+        quiet = [(90.0, 60.0)]
+        with self.assertRaisesRegex(ValueError, "2 orange candidates"):
+            stable_orange_center([quiet, quiet + [(100.0, 80.0)], quiet, quiet])
+        with self.assertRaisesRegex(ValueError, "shifting"):
+            stable_orange_center([quiet, quiet, [(100.0, 60.0)]])
+        with self.assertRaisesRegex(ValueError, "2/7 frames"):
+            stable_orange_center([quiet, [], quiet, [], [], [], []])
 
     def test_overhead_piece_identity_uses_body_color_around_orange(self):
         frame = np.zeros((180, 360, 3), np.uint8)

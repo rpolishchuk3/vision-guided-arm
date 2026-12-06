@@ -233,8 +233,9 @@ def run_setup(source):
             return
 
 
-def draw_pickup_alignment(frame, pickup_pixel, grasp_z_mm, radius_px=None, *, overlay_text=True):
-    targets = orange_centers(frame, radius_px)
+def draw_pickup_alignment(frame, pickup_pixel, grasp_z_mm, radius_px=None, *, overlay_text=True, targets=None):
+    if targets is None:
+        targets = orange_centers(frame, radius_px)
     aim = tuple(round(value) for value in pickup_pixel)
     cv2.drawMarker(frame, aim, PURPLE, cv2.MARKER_CROSS, 30, 2)
     if radius_px is not None:

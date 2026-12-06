@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from gui.wrist_servo import OverheadRun, WristServo
+from config.vision_config import PICKUP_SAMPLE_FRAMES
 from vision.overhead_pickup import ApproachObservation
 from vision.wrist_profile import HoverPose, WristAlignment, WristProfile, load_wrist_profile, save_wrist_profile
 
@@ -77,12 +78,13 @@ class WristServoTests(unittest.TestCase):
         camera = Mock()
         camera.read.return_value = np.zeros((240, 320, 3), dtype=np.uint8)
         servo.preview = SimpleNamespace(settings=(1, (110, 120), 20.0), source=camera)
+        alternating = [[], [(109.5, 120.5)], [], [(110.0, 120.0)], [], [(110.5, 119.5)], []]
         with patch("vision.viewer.FrameSource") as open_camera, patch(
-            "vision.pickup.orange_centers", return_value=[(110.0, 120.0)]
+            "vision.pickup.orange_centers", side_effect=alternating
         ):
             self.assertEqual(servo.observe(1, (110, 120), 20.0), (110.0, 120.0))
         open_camera.assert_not_called()
-        self.assertEqual(camera.read.call_count, 4)
+        self.assertEqual(camera.read.call_count, 4 + PICKUP_SAMPLE_FRAMES)
         servo.release()
         camera.close.assert_not_called()
 

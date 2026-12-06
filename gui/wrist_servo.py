@@ -190,7 +190,7 @@ class WristServo(ttk.LabelFrame):
             preview.close()
 
     def observe(self, camera, pickup, radius):
-        from vision.pickup import orange_centers
+        from vision.pickup import orange_centers, stable_orange_center
         from vision.viewer import FrameSource
 
         if self.preview is not None and self.preview.settings != (camera, pickup, radius):
@@ -204,19 +204,17 @@ class WristServo(ttk.LabelFrame):
                 source = self.capture
             # Discard buffered frames from before the hardware settled.
             for _ in range(4):
+                source.read()
+            samples = []
+            for _ in range(cfg.PICKUP_SAMPLE_FRAMES):
                 frame = source.read()
+                frame_size = self.validate_wrist_frame(frame, pickup, radius)
+                samples.append(orange_centers(frame, radius))
         except SystemExit as exc:
             raise ValueError(str(exc)) from exc
-        frame_size = self.validate_wrist_frame(frame, pickup, radius)
-        centers = orange_centers(frame, radius)
-        if not centers:
-            if radius is not None:
-                raise ValueError('No orange rim detected. Check the measured radius, focus and lighting.')
-            raise ValueError('No orange target detected. Check that the whole orange top is in view and lit.')
-        if len(centers) > 1:
-            raise ValueError(f'{len(centers)} orange targets detected. Clear other orange objects from the view.')
+        center = stable_orange_center(samples)
         self.frame_size = frame_size
-        return centers[0]
+        return center
 
     def validate_wrist_frame(self, frame, pickup, radius):
         frame_size = frame.shape[1], frame.shape[0]
@@ -283,6 +281,8 @@ class WristServo(ttk.LabelFrame):
             x, y = pose.tcp[:2]
             step = self.step_mm()
             self.move_xy(start, model, x + dx * step, y + dy * step, reference)
+            if self.preview is not None:
+                self.preview.samples.clear()
             self.message.set('Wait for the arm to stop. Check that the orange center is in view.')
         except ValueError as exc:
             self.message.set(str(exc))

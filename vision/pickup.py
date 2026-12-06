@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 import math
+from statistics import median
 
 import cv2
 import numpy as np
@@ -38,6 +39,20 @@ def orange_centers(frame, radius_px=None):
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
         return [center for center, area in orange_blobs(hsv)]
     return [(u, v) for u, v, radius in orange_rims(frame, radius_px)]
+
+
+def stable_orange_center(samples):
+    """Find a repeatable center in fresh frames from one stationary pose."""
+    largest_count = max(map(len, samples), default=0)
+    if largest_count > 1:
+        raise ValueError(f'{largest_count} orange candidates detected. Keep one full cylinder in view.')
+    centers = [sample[0] for sample in samples if sample]
+    if len(centers) < cfg.PICKUP_MIN_STABLE_FRAMES:
+        raise ValueError(f'Orange center seen in {len(centers)}/{len(samples)} frames. Check focus, lighting, and radius.')
+    center = tuple(median(axis) for axis in zip(*centers))
+    if any(math.dist(point, center) > cfg.PICKUP_CENTER_JITTER_PX for point in centers):
+        raise ValueError('Orange center is shifting between frames. Wait for the arm to settle and check the rim.')
+    return center
 
 
 def orange_rims(frame, radius_px, other_radius_px=None):

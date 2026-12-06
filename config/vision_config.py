@@ -28,6 +28,10 @@ PICKUP_RIM_EDGE_THRESHOLD = 75
 PICKUP_RIM_VOTE_THRESHOLD = 20
 PICKUP_RIM_MIN_EDGE_FRACTION = 2 / 3
 PICKUP_RIM_EDGE_TOLERANCE_PX = 2.5
+# Require repeated observations of one center at a settled arm pose.
+PICKUP_SAMPLE_FRAMES = 7
+PICKUP_MIN_STABLE_FRAMES = 3
+PICKUP_CENTER_JITTER_PX = 3.0
 # Keep the wrist XY mapping local to where it was taught.
 WRIST_TEACH_RANGE_MM = 15.0
 # Size and refresh interval for the teaching preview inside Robot Arm Control.

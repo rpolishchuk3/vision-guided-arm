@@ -51,7 +51,9 @@ Leave the piece in place and record these three readings.
 
 Use + or - to keep the full rim in frame. The default jog is 0.5 mm.
 If the rim clips the image edge, use a smaller step or the opposite
-direction. Wait for one green marker before clicking Teach.
+direction. Wait for the preview to show a stable orange center and one
+green marker before clicking Teach. Brief missed frames are fine if
+the frames that see the rim agree on its center.
 Keep Z, pitch, and roll fixed. "Calibration ready and saved" means the
 GUI will reload the profile next time. Teach again if the mount,
 resolution, or hover setup changes.
