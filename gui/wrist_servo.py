@@ -130,6 +130,17 @@ class WristServo(ttk.LabelFrame):
         self.cell_entry = ttk.Entry(overhead, width=6)
         self.cell_entry.pack(side='left', padx=(4, 8))
         ttk.Button(overhead, text='Approach and align', command=self.start_approach).pack(side='left')
+<<<<<<< Updated upstream
+=======
+        ttk.Button(overhead, text='Approach XY', command=lambda: self.start_approach(empirical=True)).pack(side='left', padx=6)
+        pickup = ttk.Frame(self)
+        pickup.pack(fill='x', pady=(4, 0))
+        ttk.Button(pickup, text='Pick & Lift', command=self.pick_lift.start).pack(side='left')
+        ttk.Button(pickup, text='Tilt & Pick', command=lambda: self.pick_lift.start(experimental=True)).pack(side='left', padx=6)
+        ttk.Button(pickup, text='Inspect Overhead Pose', command=self.inspect_overhead_pose).pack(side='left')
+        self.pick_controls = [widget for panel in (row, buttons, overhead, pickup) for widget in panel.winfo_children()
+                              if isinstance(widget, (ttk.Button, ttk.Entry, ttk.Combobox))]
+>>>>>>> Stashed changes
         ttk.Label(self, textvariable=self.message, wraplength=740).pack(anchor='w')
         ttk.Label(self, textvariable=self.xy_measurement, wraplength=740).pack(anchor='w')
         self.load()
@@ -674,11 +685,149 @@ class WristServo(ttk.LabelFrame):
         if camera != self.taught_camera:
             raise ValueError('Wrist camera settings changed during the approach.')
         try:
+<<<<<<< Updated upstream
             target = self.observe(camera, allow_coarse=True)
         except OrangeTargetUnavailable:
             return False
         if math.dist(pose.tcp[:2], self.reference.tcp[:2]) > cfg.WRIST_TEACH_RANGE_MM:
             raise ValueError('Wrist target is visible. Teach wrist alignment near this piece before continuing.')
+=======
+            target = self.observe(camera, allow_coarse=True, discard_frames=cfg.APPROACH_WRIST_DISCARD_FRAMES,
+                                  verify_center=True, clear_area=self.approach.progress.clear_area)
+        except OrangeTargetOccluded as exc:
+            return WristAcquisition('orange handle obscured', exc.component, retry=True)
+        except OrangeTargetUnstable as exc:
+            return WristAcquisition(str(exc), retry=True)
+        except OrangeTargetUnavailable as exc:
+            return WristAcquisition(str(exc))
+        if target.clipped:
+            return WristAcquisition('orange handle clipped by frame edge', target, retry=True)
+        return WristAcquisition('stable handle', target)
+
+    def observe_wrist_acquisition(self, camera):
+        """Use fresh centroid samples at this settled pose without consulting Teach."""
+        from vision.pickup import (OrangeTargetOccluded, OrangeTargetUnavailable, OrangeTargetUnstable,
+                                   WristCentroidWindow, largest_orange_component, wrist_piece_kind, wrist_xy_mask)
+
+        if self.camera_index() != camera:
+            raise ValueError('Wrist camera settings changed during Approach XY.')
+        color = load_wrist_color(camera)
+        history = WristCentroidWindow()
+        saw_full_candidate = False
+        approach = self.approach
+        clear_area = approach.progress.clear_area if approach is not None else None
+        pickup = approach.handoff_reference if approach is not None else None
+        teach_view = approach.handoff_view if approach is not None else None
+        for _ in range(cfg.APPROACH_WRIST_DISCARD_FRAMES):
+            self.capture.read()
+        for _ in range(cfg.PICKUP_SAMPLE_FRAMES):
+            frame = self.capture.read()
+            self.validate_wrist_frame(frame, None)
+            component, count = largest_orange_component(wrist_xy_mask(frame, color=color), self.coarse_min_pixels,
+                                                         verify_center=True, clear_area=clear_area, pickup=pickup,
+                                                         teach_view=teach_view)
+            if count == 1 and not component.clipped:
+                saw_full_candidate = True
+            history.add(component, count)
+        if history.candidates > 1:
+            return WristAcquisition(f'{history.candidates} orange candidates, ambiguous', history.component, retry=True)
+        if history.candidates == 1 and history.component.clipped:
+            return WristAcquisition('orange handle clipped by frame edge', history.component, retry=saw_full_candidate)
+        try:
+            center = history.stable_center()
+        except OrangeTargetOccluded as exc:
+            return WristAcquisition('orange handle obscured', exc.component, retry=True)
+        except OrangeTargetUnstable as exc:
+            return WristAcquisition(str(exc), history.component, retry=True)
+        except OrangeTargetUnavailable as exc:
+            return WristAcquisition(str(exc))
+        component = replace(history.component, center=center)
+        kind = wrist_piece_kind(frame, component)
+        return WristAcquisition('stable handle', component, kind)
+
+    def approach_status(self, message):
+        approach = self.approach
+        error = approach.overhead_error_mm
+        overhead = 'unavailable' if error is None else f'{error:.1f} mm'
+        error = approach.wrist_error_px
+        wrist = 'unavailable' if error is None else f'{error:.1f} px'
+        return (f'{message}\nOverhead error: {overhead} | Wrist error: {wrist} | Wrist: {approach.wrist_status}'
+                f'\n{approach.progress.status()}')
+
+    def record_approach_wrist(self, detection):
+        approach = self.approach
+        approach.wrist_status = detection.status
+        approach.wrist_error_px = detection.error_to(approach.handoff_reference)
+        if detection.component is not None:
+            approach.wrist_status += f' | {detection.component.center_status()}'
+
+    def finish_or_hold_for_wrist(self, start, detection, pose=None):
+        approach = self.approach
+        self.record_approach_wrist(detection)
+        if self.pick_lift.active and self.pick_lift.experimental:
+            if (approach.overhead_error_mm is None
+                    or approach.overhead_error_mm > cfg.EMPIRICAL_APPROACH_MIN_ERROR_MM):
+                return False
+        target = detection.component
+        if target is not None and target.reliable_center and not target.clipped and not detection.retry:
+            if detection.kind is not None and detection.kind != approach.kind:
+                approach.wrist_status += f', saw {detection.kind}, looking for {approach.kind}'
+            elif approach.same_kind_count > 1:
+                approach.wrist_status += ', selected cell cannot be identified from the wrist image'
+            elif approach.piece_count > 1 and detection.kind is None:
+                approach.wrist_status += ', piece type not confirmed'
+            else:
+                approach.progress.update_area(target)
+                error = approach.wrist_error_px
+                if error is not None:
+                    action = approach.progress.update_error(error)
+                    if action == WristErrorAction.STOP:
+                        self.stop(f'Overhead approach stopped after a wrist error increase. {approach.progress.status()}')
+                        return True
+                    if action == WristErrorAction.CONFIRM:
+                        approach.wrist_retries = 0
+                        return self.hold_for_wrist(start, 'Wrist error grew. Holding at Hover to confirm.')
+                    if error > cfg.APPROACH_HANDOFF_MAX_ERROR_PX:
+                        approach.wrist_retries = 0
+                        approach.wrist_status += f', outside the {cfg.APPROACH_HANDOFF_MAX_ERROR_PX:g} px handoff range'
+                        return False
+                if not approach.empirical and math.dist(pose.tcp[:2], approach.target) > cfg.WRIST_XY_RANGE_MM:
+                    approach.wrist_status += ', outside the overhead handoff area'
+                    return False
+                pending = approach.recent_competitors.keys() - approach.confirmed_competitors
+                if any(detection.kind is None or kind == approach.kind for kind, _ in pending):
+                    return self.hold_for_wrist(start, 'Holding at Hover to confirm additional overhead candidates.')
+                self.complete_wrist_handoff(pose, target)
+                return True
+
+        approach.progress.change_px = None
+        if not detection.retry:
+            if approach.progress.error_px is not None:
+                self.stop('Wrist target lost during overhead approach.')
+                return True
+            approach.wrist_retries = 0
+            return False
+        return self.hold_for_wrist(start, 'Holding at Hover to confirm the wrist target.')
+
+    def complete_wrist_handoff(self, pose, target):
+        approach = self.approach
+        if approach.empirical:
+            if self.pick_lift.active and self.pick_lift.experimental:
+                if approach.piece_count != 1:
+                    raise ValueError('Keep only the selected piece visible for the tilt experiment.')
+                message = f'Overhead approach finished at Hover after {approach.moves} move(s).'
+            else:
+                message = f'Wrist target acquired. Approach XY stopped at Hover after {approach.moves} move(s).'
+            if self.pick_lift.active:
+                self.end_wrist_stage(message)
+                self.pick_lift.approach_complete(approach.target, clear_area=approach.progress.clear_area)
+            else:
+                self.stop(message)
+            return
+        self.begin_xy(pose, clear_area=approach.progress.clear_area)
+        message = f'Wrist acquired the orange handle after {approach.moves} overhead move(s). Starting wrist XY alignment.'
+        self.app.client.log.append(f'[Handoff] {self.approach_status(message)}')
+>>>>>>> Stashed changes
         self.release_overhead()
         self.begin_xy()
         self.step(first_target=target)
@@ -711,7 +860,15 @@ class WristServo(ttk.LabelFrame):
             observation = observe_approach(camera, piece_xy, approach.tracker.gripper_tag)
             delta = approach_correction(observation, pose.tcp[2], approach.target)
             if delta is None:
+<<<<<<< Updated upstream
                 raise ValueError('Overhead estimate is close, but the wrist cannot see a stable orange target.')
+=======
+                if self.pick_lift.active and self.pick_lift.experimental and piece_xy is not None:
+                    self.complete_wrist_handoff(pose, None)
+                    return
+                self.stop(f'Wrist target not acquired. Overhead estimate reached the {stop_error_mm:g} mm limit.')
+                return
+>>>>>>> Stashed changes
             if self.remaining == 1:
                 raise ValueError('Overhead approach reached its move limit.')
             x, y = pose.tcp[:2]

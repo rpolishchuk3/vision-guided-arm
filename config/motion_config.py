@@ -151,6 +151,19 @@ RELEASE_SETTLE_S = 0.3
 # Wait after reaching a grasp or place pose before moving the gripper, so the arm stops swaying
 ARM_SETTLE_S = 0.4
 
+<<<<<<< Updated upstream
+=======
+# Pick & Lift uses the empirical open Hover and the experimentally checked center-cell descent.
+PICK_LIFT_LOWER_Z_MM = 35.0
+PICK_LIFT_GRASP_Z_MM = 11.0
+PICK_LIFT_CLOSE_US = 1600
+# Maximum stable residual at Lower when the PWM resolution rules out a finer XY correction.
+PICK_LIFT_LOWER_PRECISION_PX = 5.0
+# Tilt & Pick keeps the grip point at hover and steps toward the taught Lower pitch.
+PICK_TILT_STEP_DEG = 2.0
+PICK_TILT_LIMIT_DEG = 10.0
+
+>>>>>>> Stashed changes
 # Step 7: communication timeouts
 
 # Waiting for the ESP32 handshake. robot/client.py gives up after 30 s by itself.

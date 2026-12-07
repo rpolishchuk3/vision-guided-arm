@@ -298,7 +298,31 @@ When **Align XY** or a wrist jog at the taught hover needs to reverse S1, the co
 
 ### Two-camera approach and handoff
 
+<<<<<<< Updated upstream
 The overhead loop estimates tag 4's position and orientation from its four corners and rotates the fixed tag-to-grip offset to find the jaws. The current offset assumes the grip point is 159 mm inwards from the printed tag face. Verify the mount and offset in `config/vision_config.py`. Before powered testing, check the reported jaw position and tilt against a stationary pose in the overhead viewer.
+=======
+With the arm settled and the S1–S6 pulses known, enter the overhead camera index and click **Inspect Overhead Pose**. Show the board tags and Tag 4 in the same frame. The window compares the tag center ray using FK, tag PnP using the same approximate 150–162 mm axial distance, and the legacy PnP result using 99 mm. The ray uses the compensated closed-gripper FK height to locate the tag, then shifts along the gripper axis for the current S6 pulse. It assumes the tag center lies in the arm plane and adds the 10.3 mm jaw offset once. The inspection uses no wrist Teach and sends no motion commands.
+
+Enter a measured **Tag height above board (mm)**, **Actual gripper pitch (deg)**, or both, then click **Apply overrides** to compare with the calculated result from that same frame. Each result shows Tag 4 center X/Y in the arm frame before applying the offsets.
+
+The **empirical open Hover** row is available with S6 at 1100 µs and the estimated pose within 1 mm or 1° of Z 60 mm, pitch −75°, and roll −88.4°. This row uses pitch −85.3°, a 145 mm axial distance, and a tag height interpolated from the center-column measurements by FK X. It holds the endpoint height outside X 81–197 mm and uses the same height for every Y. The manual overrides are still available for comparison.
+
+At that open Hover, set distinct overhead and wrist camera indices, choose the piece type, and click **Approach XY**. It saves the piece position before moving and uses the empirical Tag 4 ray for up to 15 validated corrections. A partly occluded handle with substantially less visible area is excluded from the overhead drift check.
+
+The wrist camera checks before the first move and after every correction, without Wrist Teach. It requires a stable, fully visible orange component and holds position while confirming a candidate. A single confirmed board piece needs no cell identification from the wrist camera. The overhead view rechecks additional on-board candidates before handoff. When several pieces are confirmed, wrist body color must identify the selected type, and multiple pieces of the same type still block handoff. A confirmed wrist target ends the run at the current Hover. If the overhead estimate reaches 5 mm first, the run reports **Wrist target not acquired**. **Hold / cancel motion** stops the run.
+
+**Pick & Lift** runs a pickup in center cell **1,1**. Save Hover Teach at Z 60 mm and Lower Teach at Z 35 mm using pitch −75°, roll −88.4°, and S6 open at 1100 µs. Select the piece type and start from the settled open Hover pose. The button runs **Approach XY**, aligns at Hover and at Lower, descends to Z 11 mm, closes S6 to 1600 µs, and lifts to Z 60 mm. Lower Align can also finish at its PWM precision limit with a stable residual of 5 px or less. **Hold / cancel motion** cancels the whole run. The final status confirms the commanded gripper pulse and lift height.
+
+**Pick & Lift** and **Approach and align** start wrist alignment when the measured handle center is stable and within `APPROACH_HANDOFF_MAX_ERROR_PX` of Hover Teach. The default is 125 px at the native camera resolution. Reaching the overhead limit before handoff ends the run at Hover.
+
+**Tilt & Pick** is an experimental center-cell pickup for one visible piece. Use the same verified open Hover as Pick & Lift. Teach **Lower** at Z 35 mm with the working pitch within 10 degrees of Hover and the same roll. The arm uses overhead visual servoing, then holds its hover position while changing pitch in steps of at most 2 degrees toward the taught Lower pitch. It checks the wrist image after each step. It descends to Lower only after a stable, full orange handle is visible at the taught pitch. It aligns X/Y at Lower, then descends vertically to grasp Z, closes S6, and lifts. The existing Lower clearance check keeps the open jaws above the handle during sideways corrections. **Hold / cancel motion** stops the run.
+
+During overhead approach, Hover Align and Lower Align, the controller checks the handle outline and compares its area with the last clear view at that height. Near the taught pickup pixel, a close match to the saved silhouette uses the same mask centroid as Teach and accommodates the normal overlap from the jaws. Other views require the geometric checks. A recovered rim center is converted into the Teach pixel reference only when a stable rim-to-centroid offset was measured at Teach. Preview uses the same checks and reports unreliable centers without an XY error.
+
+A modest increase in wrist error triggers a stationary recheck. The first confirmed increase allows another correction, the second halves it, and the third stops the run. An improvement over 3 px resets the count. An increase of 15 px or more or loss of a tracked handle stops the run. **Serial log** shows the orange area, center quality, occlusion, error change, and consecutive increase count.
+
+The overhead loop estimates tag 4's position and orientation from its four corners and rotates the tag-to-grip offset to find the jaws. The current estimate is 99 mm from the tag face to the grip point. The overhead height check uses the current FK height until `APPROACH_HOVER_HEIGHT_REFERENCE` is measured again for this model. Check the jaw position and tilt against a stationary pose before a powered test.
+>>>>>>> Stashed changes
 
 ```bash
 python3 -m vision.viewer --camera 0 --pieces --tag-pose
