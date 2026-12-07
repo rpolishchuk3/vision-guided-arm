@@ -1,0 +1,167 @@
+OVERHEAD XYZ VISUAL SERVOING
+Setup and test guide for the easy_workflow branch
+
+Run the commands from the project folder on the Linux lab computer, in
+the project's Python environment. Camera 0 is an example. Use the index
+of your overhead FireWire camera. The default serial port is /dev/ttyACM0.
+For a different ESP32 port, add --port followed by the device path to the
+movement command.
+
+This guide tests one local overhead-camera XYZ move at a time. For wrist
+camera teaching and orange-cylinder pickup, see two-camera-pickup-test.txt.
+
+1. CALIBRATE THE OVERHEAD CAMERA AND BOARD
+
+Keep servo power off during camera setup. Keep the overhead camera and
+board fixed after setup, with board tags 0, 1, 2, 3 and gripper tag 4
+visible from the camera at the test hover.
+
+Use an existing lens calibration for this overhead camera if it matches
+the operating focus and resolution. Otherwise save at least eight usable
+checkerboard photos from the overhead camera into overhead_photos. Vary
+the checkerboard position and angle between photos. Count the inner
+corner intersections across and down and replace 9 and 6 below if needed.
+The shared calibration program is named calibrate_wrist and can also
+calibrate the overhead camera.
+
+    python3 -m vision.calibrate_wrist overhead_photos overhead_camera.npz --cols 9 --rows 6
+
+To set up the board layout, open the viewer, click the four outside
+corners of the printed grid in any order, and press s to save. All four
+board tags must be visible. The layout is saved in config/board_layout.json.
+If the board moved relative to the base, also verify BOARD_CENTER_ARM_MM,
+BOARD_X_IN_ARM, and BOARD_Y_IN_ARM in config/vision_config.py.
+
+    python3 -m vision.viewer --camera 0 --setup
+
+2. MEASURE THE GRIP POINT BEFORE MOVING
+
+Close the viewer so the camera is available. Keep the arm stationary and
+run the measure command. It reads the camera without opening serial.
+
+    python3 -m scripts.servo_xyz --camera 0 --calibration overhead_camera.npz --measure
+
+The terminal prints "Overhead grip XYZ [mm]" followed by the three
+coordinates of the grip point between the jaws. X is forward from the
+base, Y is left from the base's perspective, and positive Z is up from
+the table. If the printed board surface is above the table, enter its
+height in BOARD_SURFACE_Z_MM. Compare the reported grip height with a
+physical measurement before using it as a motion target.
+
+Verify GRIPPER_TAG_MM using the black square of tag 4. Check
+TAG_GRIP_OFFSET_MM from the tag face to the point where the jaws grip the
+piece, at the intended jaw opening. With vertical wrist compensation
+enabled, verify that the tag face is perpendicular to the gripper axis.
+The default model pitch is -90 degrees. Check the real jaw orientation
+as well as the displayed estimate.
+
+3. RUN A SMALL MOVE AT A VERIFIED HOVER
+
+Use a hover where you have physically checked clearance for the jaws and
+links, including the initial joint probes. Enable S1 through S5 with the
+existing arm controls and let the arm settle. Close the GUI and any
+camera previews so the script can open the camera and serial port.
+
+Record the measured starting X, Y, and Z. In the command below, replace
+X_MM, Y_MM, and Z_MM with numbers. For the first move, change only X by a
+small amount that exceeds the XY tolerance. Keep Y and the verified
+hover Z at their measured values. Type MOVE only when clear to start.
+Ctrl+C requests a hold.
+
+    python3 -m scripts.servo_xyz --camera 0 --calibration overhead_camera.npz --target X_MM Y_MM Z_MM
+
+The default success thresholds are 3 mm of combined horizontal error and
+4 mm of vertical error. The default target distance limit is 40 mm from
+the measured start. Treat the workspace limits and starting pitch as
+settings to verify on the rig. A limit check uses the kinematic model.
+Verify physical clearance along the move and around any obstacles.
+
+4. TEST ALL AXES AND BOARD CELLS
+
+After the first X move, test the opposite direction. Then try both Y
+directions and both Z directions, changing only the axis under test and
+keeping the targets within verified clearance. Check the jaw orientation,
+the measured displacement, and the backlash and Jacobian messages after
+each move. Compare the displayed position with the physical grip point.
+
+Once the individual axes behave as expected, try a nearby diagonal move
+and several reachable board cells at hover. Cell indices run from 0 to 2.
+The command below tests the middle cell. Replace Z_MM with the verified
+hover height. Begin each cell test from a clear hover nearby.
+
+    python3 -m scripts.servo_xyz --camera 0 --calibration overhead_camera.npz --cell 1 1 --z Z_MM
+
+5. HOW THE CONTROL LOOP WORKS
+
+OpenCV solves the overhead camera pose from the four board tags and the
+gripper tag pose from tag 4. The controller rotates the tag-to-grip offset
+with the tag pose and reports the grip point in the arm frame.
+
+The controller probes S1 (base), S2 (shoulder), and S3 (elbow) one at a
+time. Each column of the 3 x 3 Jacobian is the measured change in XYZ
+divided by the commanded joint change in degrees after PWM rounding.
+The serial bridge reports commanded PWM. The camera measures physical motion.
+
+For each correction, a damped pseudoinverse converts the XYZ error into
+bounded joint steps. Optional S4 pitch compensation is applied during
+both calibration probes and corrections. S5 holds its starting PWM and
+S6 handles gripper open and close independently. Use
+--no-wrist-compensation to hold S4 and S5 at their starting PWM.
+
+The controller waits for settled readings and uses Broyden's method to
+update the Jacobian from reliable motion. Configured backlash take-up
+has its own measurement and is excluded from the Jacobian calculation.
+Reversals, very small displacements, unreliable frames, and unstable
+updates are rejected. The terminal logs the target, measured XYZ, error,
+joint angles, requested steps, measured displacement, Jacobian and its
+condition number, backlash, and the update result.
+
+6. TUNING AND STOP MESSAGES
+
+- Camera or tag readings unavailable. Confirm the correct camera index,
+  the calibration resolution, and clear visibility of all five tags.
+  If readings fail to settle, check that the camera and board are fixed.
+- Excessive tilt or wrong starting pitch. Check the physical gripper
+  and tag mounting and start at the verified hover pitch.
+- Camera Z and model Z disagree. Recheck the physical grip height, table
+  datum, tag size, grip offset, and joint calibration before continuing.
+- Little or no movement after reversing a joint. Measure take-up per joint
+  in degrees and enter it in BACKLASH_DEG in config/xyz_servo_config.py.
+  It defaults to zero for S1, S2, and S3. Check the local probe size,
+  settling time, and measurement noise threshold.
+- Poor Jacobian conditioning or target outside the local workspace.
+  Reposition at a verified nearby hover with room for all three probes.
+  Check the configured workspace, calibrated joint limits, and target
+  distance. Repeated stalls or increasing error, and exhausted travel or
+  iteration limits, also end the run.
+
+Verify backlash, joint limits, workspace bounds, wrist pitch, and settling
+on the rig. Tune gain and damping after the probe measurements are stable.
+
+7. SOFTWARE VERIFICATION
+
+Run the focused tests without connecting the camera or arm. They cover
+simulated positive and negative X/Y/Z moves, diagonal and board-cell
+targets, orientation, backlash, and calibrated pose recovery from rendered
+tags.
+
+    python3 -B -m unittest discover -s tests -p 'test_xyz_servo.py' -v
+    python3 -B -m unittest discover -s tests -p 'test_vision.py' -v
+
+The focused runs passed 9 XYZ tests and 35 vision tests. The broader run
+passed 122 tests with the wrist test module excluded. Existing merge
+conflict markers in gui/wrist_servo.py and tests/test_wrist_servo.py block
+verification of the wrist GUI and its test module. Physical accuracy,
+clearance, and repeatability are still to be verified on the arm.
+
+IMPLEMENTATION FILES
+
+    robot/xyz_servo.py           Local XYZ controller and diagnostics
+    config/xyz_servo_config.py   Gains, thresholds, and commissioning limits
+    vision/xyz_tracking.py       Settled overhead grip-point measurements
+    vision/camera.py             Calibrated pose estimation support
+    scripts/servo_xyz.py         Camera-only measurement and movement commands
+    tests/test_xyz_servo.py      Controller simulation and failure tests
+    tests/test_vision.py         Calibrated pose recovery test
+    README.md                    Project-level commissioning instructions
+    config/motion_config.py      Removed conflict markers so Arm can import
