@@ -45,13 +45,14 @@ def _joint_values(values):
     return values
 
 
-def forward_kinematics(angles_deg, links=LINKS):
+def forward_kinematics(angles_deg, links=LINKS, *, base_height_mm=None):
     """Compute TCP and joint locations from kinematic angles ordered S1 to S5.
     links is (upper arm, forearm, tool) in mm. A kinematic correction may replace the measured ones."""
     a1, a2, a3, a4, a5 = _joint_values(angles_deg)
     yaw = math.radians(a1)
     cos_yaw, sin_yaw = math.cos(yaw), math.sin(yaw)
-    radial, z = geom.SHOULDER_OFFSET_MM, geom.BASE_HEIGHT_MM
+    radial = geom.SHOULDER_OFFSET_MM
+    z = geom.BASE_HEIGHT_MM if base_height_mm is None else base_height_mm
     joints = {'S1': (0.0, 0.0, z), 'S2': (radial * cos_yaw, radial * sin_yaw, z)}
     pitch = a2 + a3 + a4
     for name, length, angle in zip(('S3', 'S4', 'TCP'), links, (a2, a2 + a3, pitch)):
@@ -81,13 +82,14 @@ class ArmKinematics:
     measurements. Its joint offsets are added to the angles the calibration curves give, and its
     link lengths replace the measured ones. Without it the model is exactly the measured one."""
 
-    def __init__(self, calibrations, servo_limits, correction=None):
+    def __init__(self, calibrations, servo_limits, correction=None, *, reference_pwm=None):
         self.correction = correction
         self.offsets = (0.0,) * len(geom.JOINTS)
         self.links = LINKS
         if correction is not None:
             self.offsets = tuple(correction.joint_offsets_deg)
             self.links = tuple(correction.links_mm)
+        references = geom.REFERENCE_PWM if reference_pwm is None else reference_pwm
         self.axes = []
         for i in geom.JOINTS:
             calibration = calibrations.get(i)
@@ -99,7 +101,7 @@ class ArmKinematics:
             if lo >= hi:
                 raise ValueError(f'S{i} has no calibrated range within its PWM limits.')
             try:
-                reference = calibration.pwm_to_angle(geom.REFERENCE_PWM[i])
+                reference = calibration.pwm_to_angle(references[i])
             except ValueError as exc:
                 raise ValueError(f'S{i} reference PWM is outside its calibration.') from exc
             direction = geom.JOINT_DIRECTION[i]

@@ -68,11 +68,13 @@ def require_workspace(point):
 
 
 class XYZServo:
-    def __init__(self, arm, measure, *, compensate=cfg.COMPENSATE_WRIST, log=print):
+    def __init__(self, arm, measure, *, compensate=cfg.COMPENSATE_WRIST, base_probe_direction=None, log=print):
         self.arm = arm
         self.model = arm.kinematics
         self.measure = measure
         self.compensate = compensate
+        self.base_probe_direction = base_probe_direction
+        self.hold_pitch_deg = cfg.WRIST_PITCH_DEG
         self.log = log
         self.directions = np.zeros(3)
         self.travel = 0.0
@@ -82,8 +84,11 @@ class XYZServo:
         point = np.asarray(self.measure(), dtype=float)
         require_workspace(point)
         pose = self.model.forward_pwm(self.arm.joint_pwm())
-        if abs(point[2] - pose.tcp[2]) > cfg.MAX_MODEL_Z_ERROR_MM:
-            raise ValueError('Camera height and modeled grip Z disagree. Check the physical clearance and calibration.')
+        z_error = abs(point[2] - pose.tcp[2])
+        if z_error > cfg.MAX_MODEL_Z_ERROR_MM:
+            raise ValueError(f'Camera height and modeled grip Z disagree. Camera Z {point[2]:.1f} mm, '
+                             f'modeled Z {pose.tcp[2]:.1f} mm, difference {z_error:.1f} mm '
+                             f'(limit {cfg.MAX_MODEL_Z_ERROR_MM:.1f} mm). Check the physical clearance and calibration.')
         return point
 
     def plan(self, delta, *, start=None):
@@ -93,7 +98,7 @@ class XYZServo:
         desired = angles.copy()
         desired[:3] += delta
         if self.compensate:
-            desired[3] = cfg.WRIST_PITCH_DEG - desired[1] - desired[2]
+            desired[3] = self.hold_pitch_deg - desired[1] - desired[2]
         converted = self.model.angles_to_pwm(desired)
         # Preserve unchanged channels, including S5, through PWM quantization.
         target = tuple(converted[i] if desired[i] != angles[i] else start[i] for i in range(5))
@@ -113,6 +118,26 @@ class XYZServo:
         self.model.validate_path(start, target)
         return target, achieved
 
+    def plan_takeup(self, delta):
+        peak = np.max(np.abs(delta))
+        if peak == 0:
+            return []
+        if peak <= cfg.MAX_JOINT_STEP_DEG:
+            return [self.plan(delta)]
+
+        # Split large take-up over checked commands with room for PWM rounding.
+        steps = math.ceil(peak / (cfg.MAX_JOINT_STEP_DEG * cfg.COMMAND_STEP_FRACTION))
+        start = self.arm.joint_pwm()
+        origin = angles = np.asarray(self.model.pwm_to_angles(start)[:3])
+        plans = []
+        for index in range(1, steps + 1):
+            goal = origin + delta * (index / steps)
+            plan = self.plan(goal - angles, start=start)
+            plans.append(plan)
+            start, _ = plan
+            angles = np.asarray(self.model.pwm_to_angles(start)[:3])
+        return plans
+
     def send(self, plan):
         target, achieved = plan
         travel = np.sum(np.abs(achieved))
@@ -125,13 +150,18 @@ class XYZServo:
         self.arm.wait(cfg.SETTLE_S)
         return achieved
 
+    def send_takeup(self, plans, position):
+        for plan in plans:
+            self.send(plan)
+            position = self.observe()
+        return position
+
     def move(self, delta, before):
         reversed_axes = reversal(self.directions, delta)
         take_up = np.where(reversed_axes, np.sign(delta) * np.asarray(cfg.BACKLASH_DEG), 0.0)
         if np.any(take_up):
             self.log(f'Backlash take-up S1–S3 [deg] {take_up}. No Jacobian update.')
-            self.send(self.plan(take_up))
-            before = self.observe()
+            before = self.send_takeup(self.plan_takeup(take_up), before)
         dq = self.send(self.plan(delta))
         after = self.observe()
         return dq, after - before, after, bool(np.any(reversed_axes))
@@ -143,44 +173,67 @@ class XYZServo:
             delta[axis] = cfg.CALIBRATION_STEP_DEG
             take_up = np.zeros(3)
             take_up[axis] = cfg.BACKLASH_DEG[axis]
-            for direction in (1, -1):
+            directions = (1, -1)
+            if axis == 0 and self.base_probe_direction is not None:
+                directions = (self.base_probe_direction,)
+            for index, direction in enumerate(directions):
                 try:
-                    preload = self.plan(direction * take_up) if take_up[axis] else None
-                    probe = self.plan(direction * delta, start=preload[0] if preload else None)
+                    preload = self.plan_takeup(direction * take_up)
+                    probe = self.plan(direction * delta, start=preload[-1][0] if preload else None)
                 except ValueError:
-                    if direction == -1:
+                    if index == len(directions) - 1:
                         raise
                 else:
                     break
             if preload:
                 self.log(f'Preloading S{axis + 1} before measuring the Jacobian column.')
-                self.send(preload)
-                position = self.observe()
+                position = self.send_takeup(preload, position)
             dq = self.send(probe)
-            displacement = self.observe() - position
+            after = self.observe()
+            displacement = after - position
             columns.append(numerical_column(displacement, dq[axis]))
             self.log(f'Calibrated S{axis + 1}: {dq[axis]:+.3f} deg, measured XYZ change {displacement} mm.')
-            # A return is only repositioning. Each next column starts with a fresh image.
-            self.send(self.plan(-dq))
-            position = self.observe()
+            # The return reverses direction. Take up its backlash before the next probe.
+            _, _, position, _ = self.move(-dq, after)
         self.jacobian = np.column_stack(columns)
-        self.log(f'Initial Jacobian [mm/deg], condition {condition(self.jacobian):.2f}\n{self.jacobian}')
+        self.log(f'Initial Jacobian [mm/deg]\n{self.jacobian}')
+        self.log(f'Initial Jacobian condition {condition(self.jacobian):.2f}')
         return position
 
-    def run(self, target):
+    def confirm_endpoint(self, target, position):
+        if not reached(target - position):
+            return position
+        self.arm.wait(cfg.SETTLE_S)
+        position = self.observe()
+        if not reached(target - position):
+            self.log(f'Endpoint confirmation outside tolerance. Grip XYZ [mm] {position}.')
+        return position
+
+    def run(self, target=None):
+        """Run one move, or run and check only the probes when no target is given."""
         try:
-            return self._run(np.asarray(target, dtype=float))
+            return self._run(None if target is None else np.asarray(target, dtype=float))
         except (Exception, KeyboardInterrupt):
             self.arm.hold()
             raise
 
     def _run(self, target):
-        require_workspace(target)
-        pose = self.model.forward_pwm(self.arm.joint_pwm())
+        if target is not None:
+            require_workspace(target)
+        start_pwm = self.arm.joint_pwm()
+        pose = self.model.forward_pwm(start_pwm)
         if self.compensate and abs(pose.pitch_deg - cfg.WRIST_PITCH_DEG) > cfg.START_PITCH_TOLERANCE_DEG:
-            raise ValueError('Start from a verified hover at the configured wrist pitch.')
+            raise ValueError(f'Start from a verified hover at the configured wrist pitch. '
+                             f'Modeled pitch {pose.pitch_deg:+.1f}° (expected {cfg.WRIST_PITCH_DEG:+.1f}° '
+                             f'± {cfg.START_PITCH_TOLERANCE_DEG:.1f}°), modeled grip Z {pose.tcp[2]:.1f} mm, '
+                             f'commanded S1–S5 PWM {tuple(start_pwm)}.')
+        # Hold the checked starting pitch so the first base probe isolates S1.
+        self.hold_pitch_deg = pose.pitch_deg
         self.arm.wait(cfg.SETTLE_S)
         position = self.observe()
+        if target is None:
+            return self.calibrate(position)
+        position = self.confirm_endpoint(target, position)
         if np.linalg.norm(target - position) > cfg.MAX_TARGET_DISTANCE_MM:
             raise ValueError('Target is too far from the starting point for a local XYZ run.')
         if reached(target - position):
@@ -188,6 +241,7 @@ class XYZServo:
         position = self.calibrate(position)
         stalls = increases = 0
         for iteration in range(1, cfg.MAX_ITERATIONS + 1):
+            position = self.confirm_endpoint(target, position)
             error = target - position
             if reached(error):
                 return position
@@ -211,6 +265,7 @@ class XYZServo:
                 raise ValueError('XYZ stopped after repeated commands with no measurable movement.')
             if increases >= cfg.MAX_CONSECUTIVE_INCREASES:
                 raise ValueError('XYZ error increased after successive corrections.')
+        position = self.confirm_endpoint(target, position)
         if reached(target - position):
             return position
         raise ValueError('XYZ iteration limit reached before reaching tolerance.')

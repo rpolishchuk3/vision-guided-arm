@@ -17,6 +17,10 @@ logger = logging.getLogger(__name__)
 REQUIRED_TAG_IDS = frozenset((*BOARD_TAG_IDS, vision_cfg.GRIPPER_TAG_ID))
 
 
+class UnsettledXYZ(ValueError):
+    """A valid set of frames whose grip positions spread beyond the limit."""
+
+
 def grip_xyz(effector):
     """Convert board-relative millimeters to arm-frame millimeters."""
     x, y = board_to_arm(effector.board_x, effector.board_y)
@@ -29,6 +33,10 @@ class OverheadXYZ:
         self.calibration = calibration
         self.compensate = compensate
         self.detector = create_detector(corner_refinement_window=vision_cfg.OVERHEAD_CORNER_REFINEMENT_PX)
+        self.board_contrast = cv2.createCLAHE(clipLimit=2.0)
+        # Tag 4 depth depends on its apparent size. Fit its full outer edges to
+        # avoid the size bias seen with corner-local refinement on the rig.
+        self.gripper_detector = create_detector(corner_refinement_method=cv2.aruco.CORNER_REFINE_CONTOUR)
         self.layout = load_layout()
         self.board_reference = None
 
@@ -37,6 +45,14 @@ class OverheadXYZ:
             return self._measure()
         except SystemExit as exc:
             raise ValueError(str(exc)) from exc
+
+    def measure_settled(self, wait):
+        try:
+            return self.measure()
+        except UnsettledXYZ as exc:
+            logger.warning('%s Waiting %.1f s for one more stationary measurement.', exc, cfg.SETTLE_S)
+            wait(cfg.SETTLE_S)
+            return self.measure()
 
     def _measure(self):
         lens = self.calibration
@@ -73,7 +89,8 @@ class OverheadXYZ:
                      '(limit %.2f mm).', np.round(center, 2), np.round(np.ptp(positions, axis=0), 2),
                      spread, cfg.MAX_SAMPLE_SPREAD_MM)
         if spread > cfg.MAX_SAMPLE_SPREAD_MM:
-            raise ValueError('Overhead XYZ readings did not settle.')
+            raise UnsettledXYZ(f'Overhead XYZ readings did not settle. Maximum spread {spread:.2f} mm '
+                               f'(limit {cfg.MAX_SAMPLE_SPREAD_MM:.2f} mm).')
         return center
 
     def _sample(self, frame, index):
@@ -81,6 +98,22 @@ class OverheadXYZ:
         lens = self.calibration
         image = undistort_overhead_frame(frame, lens)
         tags = detect_tags(self.detector, image)
+        missing_board = set(BOARD_TAG_IDS).difference(tags)
+        if missing_board:
+            # Local contrast can recover a board tag in the arm's shadow.
+            # Keep the original corners for tags already found in this frame.
+            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
+            retry = detect_tags(self.detector, self.board_contrast.apply(gray))
+            recovered = missing_board.intersection(retry)
+            tags.update((marker, retry[marker]) for marker in recovered)
+            if recovered:
+                logger.debug('Frame %d recovered board tag IDs %s after local contrast correction.',
+                             index, sorted(recovered))
+        tag_id = vision_cfg.GRIPPER_TAG_ID
+        gripper_corners = detect_tags(self.gripper_detector, image).get(tag_id)
+        tags.pop(tag_id, None)
+        if gripper_corners is not None:
+            tags[tag_id] = gripper_corners
         missing = REQUIRED_TAG_IDS.difference(tags)
         logger.debug('Frame %d at %dx%d, detected configured IDs %s, missing required IDs %s.',
                      index, width, height, sorted(tags), sorted(missing))
@@ -128,7 +161,7 @@ class OverheadXYZ:
             return None
 
         try:
-            effector = locate_effector_from_tag_pose(camera, tags[vision_cfg.GRIPPER_TAG_ID])
+            effector = locate_effector_from_tag_pose(camera, gripper_corners)
         except ValueError as exc:
             logger.debug('Frame %d rejected by gripper pose estimation. %s', index, exc)
             return None

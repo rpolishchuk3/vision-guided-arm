@@ -74,14 +74,14 @@ CAMERA_HEIGHT_MM = 466.7
 ARUCO_DICTIONARY = "DICT_4X4_50"
 
 # Board tags: black square size, and how far a measured tag may be from it after setup
-BOARD_TAG_MM = 48.0
+BOARD_TAG_MM = 50.0
 BOARD_TAG_TOLERANCE_MM = 4.0
 # A larger subpixel window can pull a corner toward tape near a board tag.
 OVERHEAD_CORNER_REFINEMENT_PX = 3
 
-# The installed board measures 179 mm across all three cells.
+# The installed board measures 173 mm across all three cells.
 GRID_CELLS = 3
-CELL_MM = 179.0 / GRID_CELLS
+CELL_MM = 173.0 / GRID_CELLS
 
 # Tag on top of the gripper
 GRIPPER_TAG_ID = 4
@@ -93,9 +93,10 @@ GRIPPER_TAG_MM = 36.0
 # the jaws that the arm positions), along the gripper with the jaws closed on a piece. Tag top
 # 171 mm above the table, middle of the jaw pad contact 12 mm above it.
 TAG_TO_EFFECTOR_MM = 159.0
-# Grip-point coordinates in tag 4's frame. X is right, Y is up on the printed tag,
-# and Z comes out of the printed face. Verify this offset if the tag mount changes.
-TAG_GRIP_OFFSET_MM = (0.0, 0.0, -TAG_TO_EFFECTOR_MM)
+# Grip-point coordinates measured with the current tag mount at a stationary
+# 60 mm grip height. X is right and Y is up on the printed tag. Z points out
+# of the printed face. Remeasure after changing the tag mount or gripper.
+TAG_GRIP_OFFSET_MM = (15.0, -4.1, -159.9)
 GRIPPER_TAG_MAX_REPROJECTION_PX = 1.25
 GRIPPER_TAG_AMBIGUITY_PX = 0.15
 GRIPPER_TAG_AMBIGUITY_MM = 8.0

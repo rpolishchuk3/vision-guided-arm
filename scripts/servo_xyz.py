@@ -12,7 +12,7 @@ import cv2
 
 from config import vision_config, xyz_servo_config
 from robot.arm import Arm, ArmError
-from robot.kinematic_correction import saved_correction_or_none
+from robot.xyz_kinematics import XYZKinematics
 from robot.xyz_servo import XYZServo, require_workspace
 from vision.viewer import FrameSource
 from vision.wrist import WristCalibration
@@ -23,6 +23,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--measure', action='store_true', help='show the camera measurement without opening a serial port')
+    mode.add_argument('--probe-only', action='store_true', help='run the joint probes and check the measured Jacobian')
     mode.add_argument('--target', type=float, nargs=3, metavar=('X', 'Y', 'Z'), help='arm-frame target in mm')
     mode.add_argument('--cell', type=int, nargs=2, metavar=('ROW', 'COL'), help='zero-based board cell, with --z')
     parser.add_argument('--z', type=float, help='arm-frame target height for --cell')
@@ -30,6 +31,8 @@ def main(argv=None):
     parser.add_argument('--calibration', type=Path, required=True, help='overhead lens calibration .npz')
     parser.add_argument('--debug', action='store_true', help='show per-frame diagnostics throughout a move')
     parser.add_argument('--port', default='/dev/ttyACM0')
+    parser.add_argument('--base-probe-direction', choices=('positive', 'negative'),
+                        help='require the S1 calibration probe to start in this direction')
     parser.add_argument('--no-wrist-compensation', action='store_true', help='hold S4 and S5 at their starting PWM')
     args = parser.parse_args(argv)
     if args.measure or args.debug:
@@ -53,16 +56,25 @@ def main(argv=None):
         print(f'Overhead grip XYZ [mm] {xyz}')
         if args.measure:
             return 0
-        require_workspace(target)
         require_workspace(xyz)
-        print(f'Target XYZ [mm] {target}. The run starts with three small joint probes.')
+        if target is not None:
+            require_workspace(target)
+            print(f'Target XYZ [mm] {target}.')
+        print('The run starts with three joint probes and backlash take-up on S1 and S2.')
+        direction = {'positive': 1, 'negative': -1}.get(args.base_probe_direction)
+        if direction is not None:
+            print(f'S1 starts with a {args.base_probe_direction} probe.')
         print('Use an already enabled, stationary arm with verified clearance. Ctrl+C holds the arm.')
         if input('Type MOVE to start: ').strip() != 'MOVE':
             return 1
         arm = Arm()
-        arm.connect(args.port, saved_correction_or_none())
-        xyz = XYZServo(arm, tracker.measure, compensate=compensate).run(target)
-        print(f'Finished within tolerance at XYZ [mm] {xyz}')
+        arm.connect(args.port, kinematics_factory=XYZKinematics)
+        xyz = XYZServo(arm, lambda: tracker.measure_settled(arm.wait), compensate=compensate,
+                       base_probe_direction=direction).run(target)
+        if args.probe_only:
+            print(f'XYZ probes passed. Grip XYZ [mm] {xyz}')
+        else:
+            print(f'Finished within tolerance at XYZ [mm] {xyz}')
         return 0
     except (ArmError, OSError, ValueError, cv2.error, EOFError, KeyError, SystemExit) as exc:
         print(f'XYZ stopped. {exc}', file=sys.stderr)

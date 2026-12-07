@@ -102,9 +102,9 @@ class Arm:
 
     # Step 2: connecting and enabling
 
-    def connect(self, port, correction=None):
+    def connect(self, port, correction=None, *, kinematics_factory=ArmKinematics):
         """Open the port and wait for the bridge handshake, which reports limits and pulses.
-        correction is an optional robot.kinematic_correction.KinematicCorrection for the kinematics."""
+        The kinematics factory receives the calibration curves, firmware limits, and optional correction."""
 
         self.last_error = None
         self.client.connect(port)
@@ -121,7 +121,7 @@ class Arm:
         limits = {}
         for motor in geom.JOINTS:
             limits[motor] = (self.motors[motor]["min_us"], self.motors[motor]["max_us"])
-        self.kinematics = ArmKinematics(load_calibrations(), limits, correction)
+        self.kinematics = kinematics_factory(load_calibrations(), limits, correction)
         self.gripper = load_gripper_calibration()
 
     def _pop_error(self):

@@ -68,8 +68,9 @@ as well as the displayed estimate.
 3. RUN A SMALL MOVE AT A VERIFIED HOVER
 
 Use a hover where you have physically checked clearance for the jaws and
-links, including the initial joint probes. Enable S1 through S5 with the
-existing arm controls and let the arm settle. Close the GUI and any
+links, including S1 backlash take-up and the initial joint probes. The
+overhead kinematic calibration requires S5 at 1104 us. Enable S1 through S5
+with the existing arm controls and let the arm settle. Close the GUI and any
 camera previews so the script can open the camera and serial port.
 
 Record the measured starting X, Y, and Z. In the command below, replace
@@ -79,6 +80,12 @@ hover Z at their measured values. Type MOVE only when clear to start.
 Ctrl+C requests a hold.
 
     python3 -m scripts.servo_xyz --camera 0 --calibration overhead_camera.npz --target X_MM Y_MM Z_MM
+
+Use --probe-only in place of --target to run and check the probes without
+running the position-correction loop. The probes still move the arm.
+If one direction takes the gripper over a board tag, use
+--base-probe-direction positive or --base-probe-direction negative to
+select a clear S1 probe direction.
 
 The default success thresholds are 3 mm of combined horizontal error and
 4 mm of vertical error. The default target distance limit is 40 mm from
@@ -113,9 +120,9 @@ divided by the commanded joint change in degrees after PWM rounding.
 The serial bridge reports commanded PWM. The camera measures physical motion.
 
 For each correction, a damped pseudoinverse converts the XYZ error into
-bounded joint steps. Optional S4 pitch compensation is applied during
-both calibration probes and corrections. S5 holds its starting PWM and
-S6 handles gripper open and close independently. Use
+bounded joint steps. Optional S4 pitch compensation holds the verified
+starting pitch during calibration probes and corrections. S5 holds its
+starting PWM. S6 handles gripper open and close independently. Use
 --no-wrist-compensation to hold S4 and S5 at their starting PWM.
 
 The controller waits for settled readings and uses Broyden's method to
@@ -137,7 +144,7 @@ condition number, backlash, and the update result.
   datum, tag size, grip offset, and joint calibration before continuing.
 - Little or no movement after reversing a joint. Measure take-up per joint
   in degrees and enter it in BACKLASH_DEG in config/xyz_servo_config.py.
-  It defaults to zero for S1, S2, and S3. Check the local probe size,
+  The current estimates are 3.1 degrees for S1 and 3.0 for S2. Check the local probe size,
   settling time, and measurement noise threshold.
 - Poor Jacobian conditioning or target outside the local workspace.
   Reposition at a verified nearby hover with room for all three probes.
@@ -167,6 +174,7 @@ clearance, and repeatability are still to be verified on the arm.
 IMPLEMENTATION FILES
 
     robot/xyz_servo.py           Local XYZ controller and diagnostics
+    robot/xyz_kinematics.py     Calibrated forward model for overhead XYZ
     config/xyz_servo_config.py   Gains, thresholds, and commissioning limits
     vision/xyz_tracking.py       Settled overhead grip-point measurements
     vision/camera.py             Calibrated pose estimation support

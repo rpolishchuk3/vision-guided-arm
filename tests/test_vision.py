@@ -121,8 +121,9 @@ def distance(a, b):
 class VisionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        # Keep the rendered fixtures independent of the physical marker on the arm.
+        # The rendered tag is centered over the grip point at the simulated size.
         cls.enterClassContext(patch.object(cfg, "GRIPPER_TAG_MM", 18.0))
+        cls.enterClassContext(patch.object(cfg, "TAG_GRIP_OFFSET_MM", (0.0, 0.0, -cfg.TAG_TO_EFFECTOR_MM)))
         cls.scene = Scene()
         frame = cls.scene.render()
         cls.board_tags = board_tags_only(detect_tags(create_detector(), frame))
