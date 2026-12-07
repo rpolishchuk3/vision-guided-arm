@@ -163,7 +163,8 @@ class WristEllipseTests(unittest.TestCase):
         app = SimpleNamespace(rows={6: row}, motion_locked=False, ready=True)
         frame = np.zeros((200, 300, 3), np.uint8)
         editor.preview = SimpleNamespace(
-            camera=1, panel=SimpleNamespace(app=app), sampling=False, discard_frames=0,
+            camera=1, panel=SimpleNamespace(app=app, remaining=0, wrist_jog=None, pick_lift=SimpleNamespace(active=False)),
+            sampling=False, discard_frames=0,
             frames=[frame], photo=SimpleNamespace(width=lambda: 150, height=lambda: 100),
             pose_signature=((6, 1600),), pwm_signature=lambda: ((6, row['pulse']),))
         editor.edit_frame = None

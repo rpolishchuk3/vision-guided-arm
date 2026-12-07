@@ -287,10 +287,9 @@ def _refine_circle(points, circle, inliers, shape, radius_range):
     return circle, inliers, arc, residual_px
 
 
-def fit_wrist_circle(orange, exclusion):
-    """Fit the measured Hover cylinder radius to the visible wrist rim."""
-    nominal = cfg.WRIST_CIRCLE_HOVER_RADIUS_PX
-    bounds = cfg.WRIST_CIRCLE_HOVER_RADIUS_RANGE_PX
+def fit_wrist_circle(orange, exclusion, *, nominal=cfg.WRIST_CIRCLE_HOVER_RADIUS_PX,
+                     bounds=cfg.WRIST_CIRCLE_HOVER_RADIUS_RANGE_PX):
+    """Fit a circle within the calibrated radius range to the visible wrist rim."""
     if not all(map(math.isfinite, (nominal, *bounds))) or not 0 < bounds[0] <= nominal <= bounds[1]:
         raise ValueError('The nominal wrist circle radius must be within its positive search range.')
     visible, arcs, points = _visible_rim(orange, exclusion)
@@ -363,7 +362,7 @@ def fit_wrist_circle(orange, exclusion):
     return best, best.status()
 
 
-def save_wrist_capture(frames, exclusion, color, root=CAPTURE_ROOT, *, model='ellipse'):
+def save_wrist_capture(frames, exclusion, color, root=CAPTURE_ROOT, *, model='ellipse', circle=None):
     """Save native camera frames and the inputs required to run the detector again."""
     if not frames:
         raise ValueError('Wait for a settled camera frame before capturing.')
@@ -372,7 +371,7 @@ def save_wrist_capture(frames, exclusion, color, root=CAPTURE_ROOT, *, model='el
     for index, frame in enumerate(frames, 1):
         if not cv2.imwrite(str(directory / f'frame-{index:02d}.png'), frame):
             raise OSError(f'Could not save wrist frame in {directory}.')
-    write_json(directory / 'capture.json', {'version': 1, 'mask': asdict(exclusion), 'model': model,
+    write_json(directory / 'capture.json', {'version': 1, 'mask': asdict(exclusion), 'model': model, 'circle': circle,
                                              'hsv': asdict(color) if color is not None else None})
     return directory
 
@@ -383,6 +382,7 @@ def main():
     parser = ArgumentParser(description='Replay an experimental wrist cylinder capture without hardware.')
     parser.add_argument('capture', type=Path, help='Directory saved by Save raw frames')
     parser.add_argument('--model', choices=('ellipse', 'circle'))
+    parser.add_argument('--height', choices=('hover', 'lower'), help='Override the captured circle radius with height defaults')
     args = parser.parse_args()
     directory = args.capture
     data = json.loads((directory / 'capture.json').read_text(encoding='utf-8'))
@@ -390,6 +390,15 @@ def main():
     if model not in ('ellipse', 'circle'):
         parser.error('The capture must specify ellipse or circle.')
     detect = fit_wrist_circle if model == 'circle' else fit_wrist_cylinder
+    circle = data.get('circle') if model == 'circle' else None
+    fit_settings = {'nominal': circle['nominal'], 'bounds': circle['bounds']} if circle is not None else {}
+    if args.height is not None:
+        if model != 'circle':
+            parser.error('--height applies to the circle model.')
+        from vision.wrist_circle import circle_radius_defaults
+
+        nominal, bounds = circle_radius_defaults(args.height.capitalize())
+        fit_settings = {'nominal': nominal, 'bounds': bounds}
     exclusion = GripperExclusion.from_json(data['mask']).image()
     color = data['hsv']
     if color is not None:
@@ -399,7 +408,7 @@ def main():
         if frame is None:
             print(f'{path.name} | Could not read the frame.')
             continue
-        _, status = detect(wrist_xy_mask(frame, color=color), exclusion)
+        _, status = detect(wrist_xy_mask(frame, color=color), exclusion, **fit_settings)
         detail = ' | '.join(status.splitlines())
         print(f'{path.name} | {detail}')
 

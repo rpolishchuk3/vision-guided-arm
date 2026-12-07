@@ -63,6 +63,7 @@ class WristAlignment:
     pickup_centroid: tuple[float, float] | None = None
     kinematics_signature: str | None = field(default_factory=wrist_kinematics_signature)
     teach_view: WristTeachView | None = None
+    circle_signature: str | None = None
 
     @property
     def matches_kinematics(self):
@@ -134,7 +135,10 @@ def read_alignment(saved, frame_size):
         if type(occluded) is not bool:
             raise ValueError("Invalid taught wrist occlusion flag.")
         view = WristTeachView(area, size, rows, bias, occluded)
-    return WristAlignment(HoverPose(tcp, pitch, roll), (first, second), centroid, signature, view)
+    circle_signature = saved.get("circle_signature")
+    if circle_signature is not None and not isinstance(circle_signature, str):
+        raise ValueError("Invalid wrist circle signature.")
+    return WristAlignment(HoverPose(tcp, pitch, roll), (first, second), centroid, signature, view, circle_signature)
 
 
 def load_wrist_profile(path=PROFILE_PATH):

@@ -16,7 +16,7 @@ from vision.viewer import GREEN, YELLOW, FrameSource, draw_pickup_alignment
 from vision.wrist_profile import load_wrist_color, load_wrist_profile, save_wrist_color, save_wrist_profile
 
 
-def xy_measurement_text(history, pickup, unavailable=''):
+def xy_measurement_text(history, pickup, unavailable='', *, label='Centroid'):
     component = history.component
     area = component.area if component is not None else 0
     center, deviation = history.estimate()
@@ -29,7 +29,7 @@ def xy_measurement_text(history, pickup, unavailable=''):
         du, dv = pickup[0] - center[0], pickup[1] - center[1]
         error = f'ΔU {du:+.1f}, ΔV {dv:+.1f} px   |   {math.hypot(du, dv):.1f} px'
     spread = '–' if deviation is None else f'{deviation:.1f} px'
-    return (f'Centroid {observed}   |   Area {area:,} px\n'
+    return (f'{label} {observed}   |   Area {area:,} px\n'
             f'Taught pickup {reference}\nXY correction {error}\n'
             f'Valid frames {len(history.samples)}/{cfg.PICKUP_SAMPLE_FRAMES}   |   Max median deviation {spread}')
 
@@ -173,17 +173,13 @@ class WristPreview(tk.Toplevel):
         self.pending = self.after(cfg.WRIST_PREVIEW_INTERVAL_MS, self.refresh)
 
     def render_legacy(self, frame, mask, settling):
-        pickup, unavailable, tolerance, teach_view, clear_area = self.panel.preview_reference()
-        self.panel.validate_wrist_frame(frame, pickup)
         targets = []
         color = YELLOW
         if settling:
             status = 'Wait for the arm to settle.'
             rim_status = 'Z rim waiting for a settled frame.'
         else:
-            component, candidates = largest_orange_component(
-                mask, self.panel.coarse_min_pixels, verify_center=tolerance is not None,
-                clear_area=clear_area, pickup=pickup, teach_view=teach_view)
+            component, candidates = largest_orange_component(mask, self.panel.coarse_min_pixels)
             self.history.add(component, candidates)
             if candidates == 1 and component.reliable_center:
                 targets = [component.center]
@@ -191,30 +187,21 @@ class WristPreview(tk.Toplevel):
                 center = self.history.stable_center()
                 targets = [center]
                 if component.clipped:
-                    status = 'Orange centroid stable. Show the whole handle for final XY alignment.'
-                elif tolerance is None:
-                    color = GREEN
-                    status = unavailable or 'Orange centroid stable. Center the jaws over the handle and click Teach.'
+                    status = 'Visible orange centroid. The handle is clipped by the frame.'
                 else:
                     color = GREEN
-                    error = math.dist(center, pickup)
-                    if error <= tolerance:
-                        status = f'Orange center is within the {tolerance:g} px XY tolerance.'
-                    else:
-                        status = 'Orange centroid stable. XY not aligned.'
-                    if component.center_quality != 'centroid':
-                        status += f' {component.center_quality}.'
+                    status = 'Orange centroid stable. Diagnostic view.'
             except ValueError as exc:
                 status = str(exc)
             rim_status = self.z_rim_status(frame)
-        pixel_status = xy_measurement_text(self.history, pickup, 'Unavailable at this pose' if unavailable else '')
+        pixel_status = xy_measurement_text(self.history, None, 'Circle Teach uses the geometric center')
         if self.pixel_notice:
             pixel_status += '\n' + self.pixel_notice
         self.pixel_status.configure(text=pixel_status)
         self.rim_status.configure(text=rim_status)
         if self.show_mask.get():
             frame = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
-        draw_pickup_alignment(frame, pickup, None, overlay_text=False, targets=targets, target_color=color)
+        draw_pickup_alignment(frame, None, None, overlay_text=False, targets=targets, target_color=color)
         return frame, status
 
     def z_rim_status(self, frame):

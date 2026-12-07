@@ -115,6 +115,15 @@ WRIST_ELLIPSE_MIN_VISIBLE_IOU = 0.80
 # Native wrist-image radius measured at Hover Z = 60 mm.
 WRIST_CIRCLE_HOVER_RADIUS_PX = 62.5
 WRIST_CIRCLE_HOVER_RADIUS_RANGE_PX = (57.0, 68.0)
+# Native wrist-image radius measured at Lower Z = 35 mm.
+WRIST_CIRCLE_LOWER_RADIUS_PX = 77.5
+WRIST_CIRCLE_LOWER_RADIUS_RANGE_PX = (70.0, 85.0)
+# Use the same height tolerance as the taught wrist pose check.
+WRIST_CIRCLE_HEIGHT_TOLERANCE_MM = 1.0
+# Radius calibration needs a clear rim and agreeing stationary observations.
+WRIST_CIRCLE_CALIBRATION_MIN_ARC = 0.95
+WRIST_CIRCLE_CALIBRATION_MIN_IOU = 0.90
+WRIST_CIRCLE_CALIBRATION_MAX_RADIUS_SPREAD_PX = 2.0
 
 # Optional extra tag placed flat near the work area for close-range wrist tracking.
 WRIST_TAG_ID = 5

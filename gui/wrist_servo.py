@@ -15,8 +15,8 @@ from esp32.servo_config import MEASURED_HZ
 from gui.pick_lift import PickLift, PickPhase
 from robot.gripper import GRIPPER_MOTOR
 from robot.pick_place import fingertip_drop_mm
-from vision.wrist_profile import (HoverPose, WristAlignment, WristProfile, WristTeachView, load_wrist_color,
-                                  load_wrist_profile, save_wrist_profile)
+from vision.wrist_circle import WristCircleSeries, circle_mode_at_height, load_circle_detector
+from vision.wrist_profile import HoverPose, WristAlignment, WristProfile, load_wrist_profile, save_wrist_profile
 
 if TYPE_CHECKING:
     from vision.overhead_pickup import OverheadPiece
@@ -40,7 +40,6 @@ class WristErrorAction(Enum):
 
 @dataclass
 class WristProgress:
-    clear_area: int | None = None
     error_px: float | None = None
     increases: int = 0
     confirming: bool = False
@@ -49,10 +48,6 @@ class WristProgress:
     @property
     def step_scale(self):
         return 0.5 if self.increases >= 2 else 1.0
-
-    def update_area(self, target):
-        if target.reliable_center and not target.clipped and not target.occluded:
-            self.clear_area = target.area
 
     def update_error(self, error):
         if self.error_px is None:
@@ -101,7 +96,6 @@ class OverheadRun:
     wrist_status: str = 'waiting for frames'
     wrist_retries: int = 0
     handoff_reference: tuple[float, float] | None = None
-    handoff_view: WristTeachView | None = None
     wrist_error_px: float | None = None
     progress: WristProgress = field(default_factory=WristProgress)
 
@@ -205,7 +199,8 @@ class WristServo(ttk.LabelFrame):
         self.height_mode = 'Hover'
         self.saved_profile = None
         self.pickup_centroid = None
-        self.teach_view = None
+        self.circle_signature = None
+        self.circle_detector = None
         self.setup_pickup = None
         self.frame_size = None
         self.capture = None
@@ -260,7 +255,6 @@ class WristServo(ttk.LabelFrame):
         self.step_entry.pack(side='left', padx=(4, 8))
         for label, action in (
             ('Teach', self.teach),
-            ('Capture Teach view', self.capture_teach_view),
             ('Jog +X', lambda: self.jog(1, 0)),
             ('Jog −X', lambda: self.jog(-1, 0)),
             ('Jog +Y', lambda: self.jog(0, 1)),
@@ -319,17 +313,20 @@ class WristServo(ttk.LabelFrame):
             alignment = profile.lower_alignment if self.height_mode == 'Lower' else profile.alignment
         if alignment is None or alignment.pickup_centroid is None:
             self.message.set(f'Center the open jaws over the handle at the {self.height_mode.lower()} pose '
-                             'and Teach the orange centroid.')
+                             'and Teach the circle center.')
             return
         if not alignment.matches_kinematics:
             self.message.set(f'Saved {self.height_mode} Teach used different kinematics. Teach again at this height.')
+            return
+        if alignment.circle_signature is None:
+            self.message.set(f'Saved {self.height_mode} Teach predates circle fitting. Check the detector and Teach again.')
             return
 
         import numpy as np
 
         self.taught_camera = profile.camera
         self.pickup_centroid = alignment.pickup_centroid
-        self.teach_view = alignment.teach_view
+        self.circle_signature = alignment.circle_signature
         self.reference = alignment.hover
         self.mapping = np.asarray(alignment.mapping)
         self.message.set(self.ready_message('Saved calibration loaded'))
@@ -344,10 +341,8 @@ class WristServo(ttk.LabelFrame):
             return
         try:
             profile = load_wrist_profile()
-            if selected == 'Lower' and (profile is None or profile.alignment is None
-                                        or profile.alignment.pickup_centroid is None
-                                        or not profile.alignment.matches_kinematics):
-                raise ValueError('Finish hover Teach before teaching a lower XY reference.')
+            if selected == 'Lower':
+                self.require_circle_teach(profile, 'Hover')
             self.saved_profile = profile
             self.activate_height(selected, profile)
         except (OSError, ImportError, ValueError) as exc:
@@ -394,8 +389,10 @@ class WristServo(ttk.LabelFrame):
                 return
             if camera != self.taught_camera:
                 raise ValueError('Wrist camera changed. Restore it or reset and teach again.')
+            if self.circle_signature is None:
+                raise ValueError('Finish circle Teach before saving an XY alignment.')
             mapping = tuple(tuple(float(value) for value in row) for row in self.mapping)
-            alignment = WristAlignment(self.reference, mapping, self.pickup_centroid, teach_view=self.teach_view)
+            alignment = WristAlignment(self.reference, mapping, self.pickup_centroid, circle_signature=self.circle_signature)
             pickup = self.setup_pickup
             if pickup is None:
                 pickup = tuple(int(value) for value in self.pickup_centroid)
@@ -410,9 +407,9 @@ class WristServo(ttk.LabelFrame):
             if same_camera:
                 profile = replace(profile, grasp_radius_px=previous.grasp_radius_px)
             if self.height_mode == 'Lower':
-                if (not same_camera or previous.alignment is None or previous.alignment.pickup_centroid is None
-                        or not previous.alignment.matches_kinematics):
-                    raise ValueError('Save Hover Teach for the current kinematics, camera and resolution first.')
+                if not same_camera:
+                    raise ValueError('Save Hover Teach for this camera and resolution first.')
+                self.require_circle_teach(previous, 'Hover')
                 profile = replace(profile, alignment=previous.alignment, lower_alignment=alignment)
             elif same_camera and previous.alignment == alignment:
                 profile = replace(profile, lower_alignment=previous.lower_alignment)
@@ -422,6 +419,25 @@ class WristServo(ttk.LabelFrame):
             self.message.set(self.ready_message('Calibration ready and saved'))
         except (OSError, ValueError) as exc:
             self.message.set(f'Could not save wrist settings: {exc}')
+
+    def require_circle_teach(self, profile, mode):
+        if profile is None or profile.camera != self.camera_index():
+            raise ValueError(f'Save new {mode} circle Teach for the selected wrist camera first.')
+        alignment = profile.lower_alignment if mode == 'Lower' else profile.alignment
+        if (alignment is None or alignment.pickup_centroid is None or not alignment.matches_kinematics
+                or alignment.circle_signature is None or circle_mode_at_height(alignment.hover.tcp[2]) != mode):
+            raise ValueError(f'Save new {mode} circle Teach for the current kinematics first.')
+        detector = load_circle_detector(profile.camera, profile.frame_size, mode)
+        detector.require_confirmed()
+        if detector.signature != alignment.circle_signature:
+            raise ValueError(f'{mode} circle settings changed. Teach again at this height.')
+        return detector
+
+    def check_circle_gripper(self):
+        s6 = self.app.rows.get(GRIPPER_MOTOR)
+        if (s6 is None or s6['pulse'] != cfg.WRIST_ELLIPSE_GRIPPER_US
+                or s6['busy'] or s6['awaiting'] or s6['job'] is not None):
+            raise ValueError(f'Circle detection requires the gripper settled at S6 {cfg.WRIST_ELLIPSE_GRIPPER_US} µs.')
 
     def camera_index(self):
         camera = int(self.fields[0].get())
@@ -465,22 +481,22 @@ class WristServo(ttk.LabelFrame):
             preview.close()
 
     def observe(self, camera, *, allow_coarse=False, discard_frames=cfg.WRIST_SETTLE_DISCARD_FRAMES,
-                deadline=None, verify_center=False, clear_area=None, collect_teach_view=False):
+                deadline=None, with_kind=False):
         import cv2
 
         from gui.wrist_preview import xy_measurement_text
-        from vision.pickup import OrangeTargetUnavailable, WristCentroidWindow, largest_orange_component, wrist_xy_mask
+        from vision.pickup import OrangeTargetUnavailable, wrist_piece_kind
         from vision.viewer import FrameSource
 
         if self.preview is not None and self.preview.camera != camera:
             raise ValueError('Wrist settings changed. Reopen Preview wrist before teaching.')
-        history = WristCentroidWindow()
+        self.check_circle_gripper()
+        pickup = self.approach.handoff_reference if self.approach is not None else self.pickup_centroid
+        series = None
         try:
             if self.preview is not None:
                 source = self.preview.source
-                color = self.preview.color
             else:
-                color = load_wrist_color(camera)
                 if self.capture is None:
                     self.capture = FrameSource(camera, frame_size=self.frame_size, wrist=True)
                 source = self.capture
@@ -493,24 +509,26 @@ class WristServo(ttk.LabelFrame):
                     continue
                 if index == discard_frames and self.wrist_move is not None and self.wrist_move.first_frame_at is None:
                     self.wrist_move.first_frame_at = monotonic()
-                frame_size = self.validate_wrist_frame(frame, self.pickup_centroid)
-                mask = wrist_xy_mask(frame, color=color)
-                history.add(*largest_orange_component(mask, self.coarse_min_pixels, verify_center=verify_center,
-                                                      clear_area=clear_area, pickup=self.pickup_centroid,
-                                                      teach_view=self.teach_view, collect_teach_view=collect_teach_view))
+                frame_size = self.validate_wrist_frame(frame, pickup)
+                if series is None:
+                    detector = self.circle_detector
+                    if detector is None:
+                        detector = load_circle_detector(camera, frame_size, self.height_mode)
+                    detector.require_confirmed()
+                    series = WristCircleSeries(detector)
+                series.add(frame)
         except (OSError, SystemExit, cv2.error) as exc:
             raise ValueError(str(exc)) from exc
-        self.xy_measurement.set(xy_measurement_text(history, self.pickup_centroid))
-        center = history.stable_center()
-        if history.component.clipped and not allow_coarse:
+        self.xy_measurement.set(xy_measurement_text(series.history, pickup, label='Circle center'))
+        target = series.stable()
+        if target.clipped and not allow_coarse:
             raise OrangeTargetUnavailable('Show the whole orange handle before Teach.')
         self.frame_size = frame_size
-        if collect_teach_view:
-            view = history.stable_teach_view()
-            if view is None:
-                raise ValueError('Teach needs one stable, fully in-frame orange silhouette.')
-            return replace(history.component, center=center, teach_view=view)
-        return replace(history.component, center=center)
+        self.circle_detector = series.detector
+        if with_kind:
+            width, height = target.bounds[2:]
+            return target, wrist_piece_kind(frame, replace(target, area=round(math.pi * width * height / 4)))
+        return target
 
     def validate_wrist_frame(self, frame, pickup):
         frame_size = frame.shape[1], frame.shape[0]
@@ -569,6 +587,7 @@ class WristServo(ttk.LabelFrame):
         self.s1_confirmation_center = None
         self.release_overhead()
         self.release()
+        self.circle_detector = None
 
     def reset(self):
         if self.remaining or self.wrist_jog is not None:
@@ -581,7 +600,8 @@ class WristServo(ttk.LabelFrame):
         self.mapping = None
         self.reference = None
         self.pickup_centroid = None
-        self.teach_view = None
+        self.circle_signature = None
+        self.circle_detector = None
         self.xy_progress = WristProgress()
         self.frame_size = None
         self.xy_measurement.set('')
@@ -660,7 +680,8 @@ class WristServo(ttk.LabelFrame):
         if profile is None or self.camera_index() != profile.camera:
             return None
         alignment = profile.lower_alignment if mode == 'Lower' else profile.alignment
-        if (alignment is None or alignment.pickup_centroid is None or not alignment.matches_kinematics
+        if (alignment is None or alignment.pickup_centroid is None or alignment.circle_signature is None
+                or not alignment.matches_kinematics
                 or self.pose_differences(pose, alignment.hover)):
             return None
         self.check_lower_clearance(pose, mode)
@@ -671,26 +692,16 @@ class WristServo(ttk.LabelFrame):
             return cfg.WRIST_LOWER_XY_ALIGNMENT_PX
         return cfg.WRIST_HOVER_XY_ALIGNMENT_PX
 
-    def preview_reference(self):
-        if self.reference is None:
-            return None, '', None, None, None
-        if self.camera_index() != self.taught_camera:
-            return None, 'Restore the camera used for Teach before aligning XY.', None, None, None
+    def circle_preview_reference(self, detector):
         pose = self.app.cartesian.current_pose
-        if pose is None:
-            return None, 'XY correction needs a known, settled arm pose.', None, None, None
-        try:
-            if (not self.remaining and self.wrist_jog is None and self.mapping is not None
-                    and self.pose_differences(pose, self.reference)):
-                other = self.other_alignment_at_pose(pose)
-                if other is not None:
-                    mode, alignment = other
-                    return alignment.pickup_centroid, '', self.xy_tolerance(mode), alignment.teach_view, None
-            self.check_hover(pose)
-        except ValueError as exc:
-            return None, str(exc), None, None, None
-        tolerance = self.xy_tolerance() if self.mapping is not None else None
-        return self.pickup_centroid, '', tolerance, self.teach_view, self.xy_progress.clear_area
+        profile = self.saved_profile
+        if pose is None or profile is None or profile.camera != detector.exclusion.camera or not detector.confirmed:
+            return None
+        alignment = profile.lower_alignment if detector.mode == 'Lower' else profile.alignment
+        if (alignment is None or alignment.pickup_centroid is None or not alignment.matches_kinematics
+                or alignment.circle_signature != detector.signature or self.pose_differences(pose, alignment.hover)):
+            return None
+        return alignment.pickup_centroid, self.xy_tolerance(detector.mode)
 
     def jog(self, dx, dy):
         if self.remaining or self.wrist_jog is not None:
@@ -708,6 +719,15 @@ class WristServo(ttk.LabelFrame):
                 if self.camera_index() != self.taught_camera:
                     raise ValueError('Wrist camera changed. Reset and teach again.')
                 self.check_hover(pose)
+                self.check_circle_gripper()
+                if teaching:
+                    detector = load_circle_detector(self.taught_camera, self.frame_size, self.height_mode)
+                    detector.require_confirmed()
+                    if detector.signature != self.circle_signature:
+                        raise ValueError('Circle settings changed. Reset and restart Teach.')
+                    self.circle_detector = detector
+                else:
+                    self.circle_detector = self.require_circle_teach(self.saved_profile, self.height_mode)
                 reference = self.reference if teaching else self.local_reference(pose)
             if teaching:
                 self.teach_blocked = True
@@ -716,7 +736,7 @@ class WristServo(ttk.LabelFrame):
             target = self.xy_target(start, model, x + dx * step, y + dy * step, reference)
             direction = S1Direction.from_move(start, target)
             if assisted and self.needs_backlash_probe(direction):
-                handle = self.observe(self.camera_index(), verify_center=self.teach_view is not None)
+                handle = self.observe(self.camera_index())
                 self.start_backlash_probe(direction, pose, handle)
                 self.backlash_steps = 0
                 self.travel_left = cfg.WRIST_XY_RANGE_MM
@@ -727,7 +747,7 @@ class WristServo(ttk.LabelFrame):
             if teaching:
                 self.teach_blocked = False
             self.message.set('Wait for the arm to stop. Check that the orange center is in view.')
-        except (ImportError, ValueError) as exc:
+        except (ImportError, OSError, ValueError) as exc:
             if self.wrist_jog is not None:
                 self.stop(str(exc))
                 return
@@ -1038,7 +1058,7 @@ class WristServo(ttk.LabelFrame):
             self.check_hover(pose)
             if start != self.expected or self.camera_index() != self.taught_camera:
                 raise ValueError('Arm command or camera changed during the wrist jog.')
-            handle = self.observe(self.taught_camera, verify_center=self.teach_view is not None)
+            handle = self.observe(self.taught_camera)
             self.log_wrist_move_result(handle)
             if jog.finishing:
                 self.finish_wrist_jog(jog, handle)
@@ -1098,19 +1118,24 @@ class WristServo(ttk.LabelFrame):
             camera = self.camera_index()
             start, _, pose = self.pose()
             self.check_lower_clearance(pose)
+            if circle_mode_at_height(pose.tcp[2]) != self.height_mode:
+                raise ValueError('Select the XY reference matching the current Hover or Lower height.')
             if self.samples:
                 if camera != self.taught_camera:
                     raise ValueError('Reset after changing the wrist camera.')
                 self.check_hover(pose)
                 if self.teach_blocked or (start[0] != self.teach_s1_pwm and self.s1_direction == S1Direction.UNKNOWN):
                     raise ValueError('S1 movement is unconfirmed. Use a supervised Teach jog before recording this point.')
-            target = self.observe(camera, collect_teach_view=not self.samples, verify_center=self.teach_view is not None)
+            self.circle_detector = None
+            target = self.observe(camera)
+            if self.samples and self.circle_detector.signature != self.circle_signature:
+                raise ValueError('Circle settings changed. Reset and restart Teach.')
             center = target.center
             deltas = self.teach_deltas
             if not self.samples:
                 self.reference = HoverPose(pose.tcp, pose.pitch_deg, pose.roll_deg)
                 self.pickup_centroid = center
-                self.teach_view = target.teach_view
+                self.circle_signature = self.circle_detector.signature
             else:
                 origin_pose, origin_center = self.teach_origin or self.samples[-1]
                 xy_step = tuple(a - b for a, b in zip(pose.tcp[:2], origin_pose.tcp[:2]))
@@ -1140,7 +1165,7 @@ class WristServo(ttk.LabelFrame):
                 self.message.set('Teach 1/3 recorded. Jog in X, wait for it to finish, then click Teach.')
             else:
                 self.message.set('Teach 2/3 recorded. Jog in Y, wait for it to finish, then click Teach.')
-        except (ImportError, ValueError) as exc:
+        except (ImportError, OSError, ValueError) as exc:
             self.app.client.log.append(f'[Teach] Point {len(self.samples) + 1}/3 rejected. {exc}')
             self.message.set(str(exc))
         finally:
@@ -1159,60 +1184,22 @@ class WristServo(ttk.LabelFrame):
                 if other is not None:
                     mode, _ = other
                     self.activate_height(mode, self.saved_profile)
+            self.circle_detector = self.require_circle_teach(self.saved_profile, self.height_mode)
+            self.check_circle_gripper()
             self.check_hover(pose)
             self.begin_xy(pose)
-        except (ImportError, ValueError) as exc:
+        except (ImportError, OSError, ValueError) as exc:
             self.message.set(str(exc))
             return
         self.settled_step()
 
-    def capture_teach_view(self):
-        """Record the centered silhouette at a saved Teach pose without changing its mapping."""
-        if self.remaining or self.wrist_jog is not None:
-            return
-        try:
-            profile = load_wrist_profile()
-            camera = self.camera_index()
-            lower = self.height_mode == 'Lower'
-            alignment = None
-            if profile is not None:
-                alignment = profile.lower_alignment if lower else profile.alignment
-            if (alignment is None or alignment.pickup_centroid is None or not alignment.matches_kinematics
-                    or self.mapping is None or camera != profile.camera or camera != self.taught_camera
-                    or self.reference != alignment.hover or self.pickup_centroid != alignment.pickup_centroid):
-                raise ValueError('Load the saved XY reference for this height and camera first.')
-            _, _, pose = self.pose()
-            self.check_hover(pose)
-            target = self.observe(camera, collect_teach_view=True)
-            if self.frame_size != profile.frame_size:
-                raise ValueError('Restore the saved wrist resolution.')
-            error = math.dist(target.center, alignment.pickup_centroid)
-            if error > cfg.PICKUP_CENTER_JITTER_PX:
-                raise ValueError(f'Center the jaws at the saved Teach pose first. Centroid is {error:.1f} px away.')
-            updated = replace(alignment, teach_view=target.teach_view)
-            profile = replace(profile, lower_alignment=updated) if lower else replace(profile, alignment=updated)
-            save_wrist_profile(profile)
-            self.saved_profile = profile
-            self.teach_view = updated.teach_view
-            if self.preview is not None:
-                self.preview.clear_samples()
-            bias = self.teach_view.centroid_minus_rim
-            source = 'rim offset unavailable' if bias is None else f'centroid minus rim ({bias[0]:+.1f}, {bias[1]:+.1f}) px'
-            message = f'{self.height_mode} Teach view saved. Orange area {self.teach_view.area:,} px. {source}.'
-            self.app.client.log.append(f'[Teach] {message}')
-            self.message.set(message)
-        except (ImportError, OSError, ValueError) as exc:
-            self.message.set(str(exc))
-        finally:
-            self.release()
-
-    def begin_xy(self, pose, *, clear_area=None):
+    def begin_xy(self, pose):
         max_moves = cfg.WRIST_HOVER_XY_MAX_MOVES if self.height_mode == 'Hover' else cfg.WRIST_XY_MAX_MOVES
         step = self.step_mm()
         self.xy_reference = self.local_reference(pose)
         self.travel_left = min(self.local_xy_range(), max_moves * step)
         self.backlash_steps = 0
-        self.xy_progress = WristProgress(clear_area=clear_area)
+        self.xy_progress = WristProgress()
         self.observation_retries = 0
         self.xy_confirmation_error = None
         self.s1_confirmation_center = None
@@ -1417,20 +1404,15 @@ class WristServo(ttk.LabelFrame):
                 raise ValueError('Choose a different index for the overhead camera.')
             cell = cell_override if cell_override is not None else self.selected_overhead_cell()
             pose = self.pose()[2]
-            handoff_reference = None
-            handoff_view = None
-            frame_size = self.frame_size
+            profile = self.pick_lift.profile if self.pick_lift.active else self.saved_profile
+            self.circle_detector = self.require_circle_teach(profile, 'Hover')
+            self.check_circle_gripper()
+            handoff_reference = profile.alignment.pickup_centroid
+            frame_size = profile.frame_size
             if empirical:
                 self.empirical_approach_height(pose)
-                if self.pick_lift.active:
-                    profile = self.pick_lift.profile
-                    handoff_reference = profile.alignment.pickup_centroid
-                    handoff_view = profile.alignment.teach_view
-                    frame_size = profile.frame_size
             else:
                 self.check_hover(pose)
-                handoff_reference = self.pickup_centroid
-                handoff_view = self.teach_view
             if handoff_reference is not None and (
                     not math.isfinite(cfg.APPROACH_HANDOFF_MAX_ERROR_PX) or cfg.APPROACH_HANDOFF_MAX_ERROR_PX <= 0):
                 raise ValueError('Set APPROACH_HANDOFF_MAX_ERROR_PX to a positive finite pixel distance.')
@@ -1439,7 +1421,7 @@ class WristServo(ttk.LabelFrame):
             self.close_preview()
             self.approach = OverheadRun(tracker, self.piece_entry.get(), cell, origin, FrameSource(camera),
                                         empirical=empirical, wrist_camera=wrist_camera,
-                                        handoff_reference=handoff_reference, handoff_view=handoff_view)
+                                        handoff_reference=handoff_reference)
             if empirical:
                 self.frame_size = frame_size
                 self.capture = FrameSource(wrist_camera, frame_size=frame_size, wrist=True)
@@ -1449,63 +1431,27 @@ class WristServo(ttk.LabelFrame):
         self.approach_step()
 
     def observe_taught_wrist_acquisition(self):
-        from vision.pickup import OrangeTargetOccluded, OrangeTargetUnavailable, OrangeTargetUnstable
-
         camera = self.camera_index()
         if camera != self.taught_camera:
             raise ValueError('Wrist camera settings changed during the approach.')
+        return self.observe_wrist_acquisition(camera, identify_kind=False)
+
+    def observe_wrist_acquisition(self, camera, *, identify_kind=True):
+        """Use the Hover circle detector for wrist handoff."""
+        from vision.pickup import OrangeTargetUnavailable, OrangeTargetUnstable
+
+        if self.camera_index() != camera:
+            raise ValueError('Wrist camera settings changed during Approach XY.')
         try:
-            target = self.observe(camera, allow_coarse=True, discard_frames=cfg.APPROACH_WRIST_DISCARD_FRAMES,
-                                  verify_center=True, clear_area=self.approach.progress.clear_area)
-        except OrangeTargetOccluded as exc:
-            return WristAcquisition('orange handle obscured', exc.component, retry=True)
+            observation = self.observe(camera, allow_coarse=True, discard_frames=cfg.APPROACH_WRIST_DISCARD_FRAMES,
+                                       with_kind=identify_kind)
         except OrangeTargetUnstable as exc:
             return WristAcquisition(str(exc), retry=True)
         except OrangeTargetUnavailable as exc:
             return WristAcquisition(str(exc))
-        if target.clipped:
-            return WristAcquisition('orange handle clipped by frame edge', target, retry=True)
-        return WristAcquisition('stable handle', target)
-
-    def observe_wrist_acquisition(self, camera):
-        """Use fresh centroid samples at this settled pose without consulting Teach."""
-        from vision.pickup import (OrangeTargetOccluded, OrangeTargetUnavailable, OrangeTargetUnstable,
-                                   WristCentroidWindow, largest_orange_component, wrist_piece_kind, wrist_xy_mask)
-
-        if self.camera_index() != camera:
-            raise ValueError('Wrist camera settings changed during Approach XY.')
-        color = load_wrist_color(camera)
-        history = WristCentroidWindow()
-        saw_full_candidate = False
-        approach = self.approach
-        clear_area = approach.progress.clear_area if approach is not None else None
-        pickup = approach.handoff_reference if approach is not None else None
-        teach_view = approach.handoff_view if approach is not None else None
-        for _ in range(cfg.APPROACH_WRIST_DISCARD_FRAMES):
-            self.capture.read()
-        for _ in range(cfg.PICKUP_SAMPLE_FRAMES):
-            frame = self.capture.read()
-            self.validate_wrist_frame(frame, None)
-            component, count = largest_orange_component(wrist_xy_mask(frame, color=color), self.coarse_min_pixels,
-                                                         verify_center=True, clear_area=clear_area, pickup=pickup,
-                                                         teach_view=teach_view)
-            if count == 1 and not component.clipped:
-                saw_full_candidate = True
-            history.add(component, count)
-        if history.candidates > 1:
-            return WristAcquisition(f'{history.candidates} orange candidates, ambiguous', history.component, retry=True)
-        if history.candidates == 1 and history.component.clipped:
-            return WristAcquisition('orange handle clipped by frame edge', history.component, retry=saw_full_candidate)
-        try:
-            center = history.stable_center()
-        except OrangeTargetOccluded as exc:
-            return WristAcquisition('orange handle obscured', exc.component, retry=True)
-        except OrangeTargetUnstable as exc:
-            return WristAcquisition(str(exc), history.component, retry=True)
-        except OrangeTargetUnavailable as exc:
-            return WristAcquisition(str(exc))
-        component = replace(history.component, center=center)
-        kind = wrist_piece_kind(frame, component)
+        component, kind = observation if identify_kind else (observation, None)
+        if component.clipped:
+            return WristAcquisition('orange handle clipped by frame edge', component, retry=True)
         return WristAcquisition('stable handle', component, kind)
 
     def approach_status(self, message):
@@ -1536,7 +1482,6 @@ class WristServo(ttk.LabelFrame):
             elif approach.piece_count > 1 and detection.kind is None:
                 approach.wrist_status += ', piece type not confirmed'
             else:
-                approach.progress.update_area(target)
                 error = approach.wrist_error_px
                 if error is not None:
                     action = approach.progress.update_error(error)
@@ -1574,11 +1519,11 @@ class WristServo(ttk.LabelFrame):
             message = f'Wrist target acquired. Approach XY stopped at Hover after {approach.moves} move(s).'
             if self.pick_lift.active:
                 self.end_wrist_stage(message)
-                self.pick_lift.approach_complete(approach.target, clear_area=approach.progress.clear_area)
+                self.pick_lift.approach_complete(approach.target)
             else:
                 self.stop(message)
             return
-        self.begin_xy(pose, clear_area=approach.progress.clear_area)
+        self.begin_xy(pose)
         message = f'Wrist acquired the orange handle after {approach.moves} overhead move(s). Starting wrist XY alignment.'
         self.app.client.log.append(f'[Handoff] {self.approach_status(message)}')
         self.release_overhead()
@@ -1758,8 +1703,7 @@ class WristServo(ttk.LabelFrame):
                 raise WristSettleTimeout(self.xy_settle_timeout_message())
             try:
                 target = (first_target if first_target is not None
-                          else self.observe(camera, allow_coarse=True, deadline=state.deadline, verify_center=True,
-                                            clear_area=self.xy_progress.clear_area))
+                          else self.observe(camera, allow_coarse=True, deadline=state.deadline))
                 if not target.reliable_center:
                     raise OrangeTargetOccluded(target)
             except (OrangeTargetOccluded, OrangeTargetUnstable) as exc:
@@ -1835,8 +1779,7 @@ class WristServo(ttk.LabelFrame):
             camera, start, model, pose, reference = self.alignment_pose()
             try:
                 target = (first_target if first_target is not None
-                          else self.observe(camera, allow_coarse=True, verify_center=True,
-                                            clear_area=self.xy_progress.clear_area))
+                          else self.observe(camera, allow_coarse=True))
                 if not target.reliable_center:
                     raise OrangeTargetOccluded(target)
             except (OrangeTargetOccluded, OrangeTargetUnstable) as exc:
@@ -1873,7 +1816,6 @@ class WristServo(ttk.LabelFrame):
                 candidate = None
             progress = self.xy_progress
             if not target.clipped:
-                progress.update_area(target)
                 action = progress.update_error(error)
                 self.app.client.log.append(f'[Wrist XY] {progress.status()} | {action.value}.')
                 if action == WristErrorAction.STOP:
@@ -1965,7 +1907,7 @@ class WristServo(ttk.LabelFrame):
                 return
             self.spend_xy_travel(start, end, model, pose, target, requested_xy=delta)
             self.remaining -= 1
-            stage = 'Centroid alignment' if not target.clipped else 'Coarse orange alignment'
+            stage = 'Circle alignment' if not target.clipped else 'Coarse circle alignment'
             self.message.set(f'{stage}, {error:.1f} px from pickup point.')
         except (ImportError, ValueError) as exc:
             self.app.client.log.append(f'[Wrist XY] {exc}')

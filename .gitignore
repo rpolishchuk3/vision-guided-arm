@@ -5,4 +5,5 @@ __pycache__/
 /config/wrist_profile.json
 /config/wrist_color.json
 /config/wrist_gripper_mask.json
+/config/wrist_circle_profiles.json
 /output/wrist_ellipse/

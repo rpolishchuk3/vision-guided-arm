@@ -88,8 +88,7 @@ class PickLift:
                 raise ValueError('Save Hover and Lower Teach for the selected wrist camera first.')
             for name, alignment, z in (('Hover', profile.alignment, HOVER_Z),
                                        ('Lower', profile.lower_alignment, LOWER_Z)):
-                if alignment is None or alignment.pickup_centroid is None or not alignment.matches_kinematics:
-                    raise ValueError(f'Save {name} Teach for the current kinematics first.')
+                wrist.require_circle_teach(profile, name)
                 self.require_pose(alignment.hover, z)
             model.check_table(pose)
             wrist.step_mm()
@@ -137,21 +136,24 @@ class PickLift:
         self.awaiting_sync = True
         self.watch_command()
 
-    def approach_complete(self, target, *, clear_area=None):
+    def approach_complete(self, target):
         self.require_center(target)
         self.expected = self.wrist.pose()[0]
-        self.defer(lambda: self.start_alignment(PickPhase.HOVER_ALIGN, clear_area=clear_area))
+        self.defer(lambda: self.start_alignment(PickPhase.HOVER_ALIGN))
 
-    def start_alignment(self, phase, *, clear_area=None):
+    def start_alignment(self, phase):
         lower = phase == PickPhase.LOWER_ALIGN
         _, _, pose = self.current_pose(OPEN_US)
         self.require_pose(pose, LOWER_Z if lower else HOVER_Z)
         if lower:
             self.require_center(pose.tcp[:2])
-        self.wrist.activate_height('Lower' if lower else 'Hover', self.profile)
+        mode = 'Lower' if lower else 'Hover'
+        detector = self.wrist.require_circle_teach(self.profile, mode)
+        self.wrist.activate_height(mode, self.profile)
+        self.wrist.circle_detector = detector
         self.wrist.check_hover(pose)
         self.phase = phase
-        self.wrist.begin_xy(pose, clear_area=clear_area)
+        self.wrist.begin_xy(pose)
         self.status('4/7 Lower Align XY.' if lower else '2/7 Hover Align XY.')
         self.wrist.settled_step()
 

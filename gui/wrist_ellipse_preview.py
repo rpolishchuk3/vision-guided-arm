@@ -1,5 +1,7 @@
 """Mask editing and read-only cylinder diagnostics for the wrist preview."""
 
+from dataclasses import replace
+import math
 import tkinter as tk
 from tkinter import ttk
 
@@ -8,7 +10,8 @@ import numpy as np
 
 from config import vision_config as cfg
 from robot.gripper import GRIPPER_MOTOR
-from vision.wrist_ellipse import (GripperExclusion, fit_wrist_circle, fit_wrist_cylinder, load_gripper_exclusion,
+from vision.wrist_circle import WristCircleSeries, circle_mode_at_height, load_circle_detector, measure_circle_radius, save_circle_detector
+from vision.wrist_ellipse import (GripperExclusion, fit_wrist_cylinder, load_gripper_exclusion,
                                   save_gripper_exclusion, save_wrist_capture)
 
 
@@ -19,8 +22,8 @@ FIT_COLOR = (0, 225, 100)
 class WristEllipsePreview:
     def __init__(self, preview):
         self.preview = preview
-        self.enabled = tk.BooleanVar(preview, value=False)
-        self.fit_model = tk.StringVar(preview, value='ellipse')
+        self.enabled = tk.BooleanVar(preview, value=True)
+        self.fit_model = tk.StringVar(preview, value='circle')
         self.notice = tk.StringVar(preview)
         self.edit_frame = None
         self.edit_pose = None
@@ -31,7 +34,7 @@ class WristEllipsePreview:
         self.mask_size = None
         row = ttk.Frame(preview, padding=6)
         row.pack(fill='x')
-        ttk.Checkbutton(row, text='Experimental fit', variable=self.enabled, command=self.toggle).pack(side='left')
+        ttk.Checkbutton(row, text='Cylinder fit', variable=self.enabled, command=self.toggle).pack(side='left')
         ttk.Combobox(row, values=('ellipse', 'circle'), textvariable=self.fit_model, width=8,
                      state='readonly').pack(side='left', padx=(4, 0))
         ttk.Button(row, text='Draw gripper mask', command=self.begin_mask).pack(side='left', padx=5)
@@ -40,6 +43,10 @@ class WristEllipsePreview:
         for label, action in (('Add polygon', self.add_polygon), ('Undo', self.undo),
                               ('Save mask', self.save_mask), ('Cancel', self.cancel_mask)):
             ttk.Button(self.edit_controls, text=label, command=action).pack(side='left', padx=2)
+        calibration = ttk.Frame(preview, padding=(6, 0))
+        calibration.pack(fill='x')
+        ttk.Button(calibration, text='Measure circle radius', command=self.measure_radius).pack(side='left')
+        ttk.Button(calibration, text='Confirm circle check', command=self.confirm_circle).pack(side='left', padx=5)
         ttk.Label(preview, textvariable=self.notice, wraplength=cfg.WRIST_PREVIEW_MAX_PX * 2).pack(anchor='w', padx=6)
 
     @property
@@ -67,6 +74,7 @@ class WristEllipsePreview:
 
     def begin_mask(self):
         try:
+            self.check_edit_allowed()
             frames = self.settled_frames()
         except ValueError as exc:
             self.notice.set(str(exc))
@@ -117,6 +125,7 @@ class WristEllipsePreview:
         if not self.editing:
             return
         try:
+            self.check_edit_allowed()
             self.check_open_gripper()
             if self.edit_pose != self.preview.pwm_signature():
                 raise ValueError('The arm moved during editing. Draw the mask again on a settled frame.')
@@ -146,7 +155,12 @@ class WristEllipsePreview:
                 raise ValueError('Save or cancel the mask edit before capturing.')
             frames = self.settled_frames()
             self.load_mask(frames[-1].shape[1::-1])
-            directory = save_wrist_capture(frames, self.mask, self.preview.color, model=self.fit_model.get())
+            model = self.fit_model.get() if self.enabled.get() else 'ellipse'
+            circle = None
+            if model == 'circle':
+                detector = self.circle_detector(frames[-1].shape[1::-1])
+                circle = {'mode': detector.mode, 'nominal': detector.nominal, 'bounds': detector.bounds}
+            directory = save_wrist_capture(frames, self.mask, self.preview.color, model=model, circle=circle)
         except (OSError, ValueError, cv2.error) as exc:
             self.notice.set(str(exc))
             return
@@ -158,6 +172,51 @@ class WristEllipsePreview:
                 or self.preview.pose_signature != self.preview.pwm_signature()):
             raise ValueError('Wait for a settled camera frame.')
         return self.preview.frames
+
+    def check_edit_allowed(self):
+        panel = self.preview.panel
+        if panel.remaining or panel.wrist_jog is not None or panel.pick_lift.active:
+            raise ValueError('Wait for wrist motion to finish before changing detector settings.')
+
+    def circle_detector(self, size):
+        pose = self.preview.panel.app.cartesian.current_pose
+        if pose is None:
+            raise ValueError('Wait for a known, settled FK height to select the circle profile.')
+        return load_circle_detector(self.preview.camera, size, circle_mode_at_height(pose.tcp[2]))
+
+    def circle_check_frames(self):
+        self.check_edit_allowed()
+        if self.editing or not self.enabled.get() or self.fit_model.get() != 'circle':
+            raise ValueError('Select circle fit and finish editing the mask first.')
+        frames = self.settled_frames()
+        return frames, self.circle_detector(frames[-1].shape[1::-1])
+
+    def measure_radius(self):
+        try:
+            frames, detector = self.circle_check_frames()
+            radius = measure_circle_radius(frames, detector)
+            save_circle_detector(replace(detector, nominal=radius))
+        except (OSError, ValueError, cv2.error) as exc:
+            self.notice.set(str(exc))
+            return
+        self.notice.set(f'{detector.mode} nominal radius saved at {radius:.2f} px. Check the fit before Teach.')
+
+    def confirm_circle(self):
+        try:
+            frames, detector = self.circle_check_frames()
+            series = WristCircleSeries(detector)
+            for frame in frames:
+                series.add(frame)
+            if series.stable().clipped:
+                raise ValueError('Keep the fitted circle inside the camera frame for confirmation.')
+            confirmed = replace(detector, confirmed_signature=detector.signature)
+            save_circle_detector(confirmed)
+        except (OSError, ValueError, cv2.error) as exc:
+            self.notice.set(str(exc))
+            return
+        reference = self.preview.panel.circle_preview_reference(confirmed)
+        next_step = 'Existing circle Teach matches.' if reference is not None else 'Run new circle Teach for this height.'
+        self.notice.set(f'{detector.mode} circle check confirmed. {next_step}')
 
     def render(self, frame, orange, settling):
         if self.editing:
@@ -180,8 +239,20 @@ class WristEllipsePreview:
             self.check_open_gripper()
             if settling:
                 return image, 'Waiting for settled camera frames.'
-            detect = fit_wrist_circle if self.fit_model.get() == 'circle' else fit_wrist_cylinder
-            fit, status = detect(orange, self.mask_image)
+            if self.fit_model.get() == 'circle':
+                detector = self.circle_detector(frame.shape[1::-1])
+                fit, status = detector.fit(orange if detector.color == self.preview.color else detector.segment(frame))
+                confirmed = 'confirmed' if detector.confirmed else 'check pending'
+                status = (f'{detector.mode} | nominal {detector.nominal:g} px | '
+                          f'{detector.bounds[0]:g}–{detector.bounds[1]:g} px | {confirmed}\n{status}')
+                reference = self.preview.panel.circle_preview_reference(detector)
+                if fit is not None and reference is not None:
+                    pickup, tolerance = reference
+                    error = math.dist(fit.center, pickup)
+                    cv2.drawMarker(image, tuple(map(round, pickup)), MASK_COLOR, cv2.MARKER_CROSS, 12, 2)
+                    status += f'\nCircle-to-Teach error {error:.1f} px | alignment tolerance {tolerance:g} px'
+            else:
+                fit, status = fit_wrist_cylinder(orange, self.mask_image)
         except (OSError, ValueError, cv2.error) as exc:
             return image, str(exc)
         if fit is not None:
