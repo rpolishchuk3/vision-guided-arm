@@ -12,10 +12,11 @@ from typing import TYPE_CHECKING
 from config import motion_config, vision_config as cfg
 from config.vision_config import PICKUP_MIN_RADIUS_PX, WRIST_CAMERA_ABOVE_TCP_MM, WRIST_CAMERA_INDEX
 from esp32.servo_config import MEASURED_HZ
+from gui.pick_lift import PickLift, PickPhase
 from robot.gripper import GRIPPER_MOTOR
 from robot.pick_place import fingertip_drop_mm
-from vision.wrist_profile import (HoverPose, WristAlignment, WristProfile, load_wrist_color, load_wrist_profile,
-                                  save_wrist_profile)
+from vision.wrist_profile import (HoverPose, WristAlignment, WristProfile, WristTeachView, load_wrist_color,
+                                  load_wrist_profile, save_wrist_profile)
 
 if TYPE_CHECKING:
     from vision.overhead_pickup import OverheadPiece
@@ -29,6 +30,54 @@ TICKS_PER_US = MEASURED_HZ * 4096 / 1_000_000
 
 def pwm_ticks(pwm):
     return tuple(round(pulse * TICKS_PER_US) for pulse in pwm)
+
+
+class WristErrorAction(Enum):
+    CORRECT = 'continue'
+    CONFIRM = 'confirm while holding'
+    STOP = 'stop'
+
+
+@dataclass
+class WristProgress:
+    clear_area: int | None = None
+    error_px: float | None = None
+    increases: int = 0
+    confirming: bool = False
+    change_px: float | None = None
+
+    @property
+    def step_scale(self):
+        return 0.5 if self.increases >= 2 else 1.0
+
+    def update_area(self, target):
+        if target.reliable_center and not target.clipped and not target.occluded:
+            self.clear_area = target.area
+
+    def update_error(self, error):
+        if self.error_px is None:
+            self.error_px = error
+        self.change_px = error - self.error_px
+        if self.change_px >= cfg.WRIST_XY_STOP_INCREASE_PX:
+            return WristErrorAction.STOP
+        if self.change_px > cfg.PICKUP_CENTER_JITTER_PX:
+            if not self.confirming:
+                self.confirming = True
+                return WristErrorAction.CONFIRM
+            self.increases += 1
+            self.error_px = error
+        elif self.change_px < -cfg.PICKUP_CENTER_JITTER_PX:
+            self.increases = 0
+            self.error_px = error
+        self.confirming = False
+        if self.increases >= cfg.WRIST_XY_MAX_CONSECUTIVE_INCREASES:
+            return WristErrorAction.STOP
+        return WristErrorAction.CORRECT
+
+    def status(self):
+        change = 'unavailable' if self.change_px is None else f'{self.change_px:+.1f} px'
+        return (f'Wrist error change {change} | consecutive increases {self.increases} | '
+                f'correction scale {self.step_scale:g}')
 
 
 @dataclass
@@ -46,9 +95,33 @@ class OverheadRun:
     locked_piece: 'OverheadPiece | None' = None
     piece_count: int = 0
     same_kind_count: int = 0
+    recent_competitors: dict[tuple[str, tuple[int, int] | None], tuple[float, float]] = field(default_factory=dict)
+    confirmed_competitors: set[tuple[str, tuple[int, int] | None]] = field(default_factory=set)
     overhead_error_mm: float | None = None
     wrist_status: str = 'waiting for frames'
     wrist_retries: int = 0
+    handoff_reference: tuple[float, float] | None = None
+    handoff_view: WristTeachView | None = None
+    wrist_error_px: float | None = None
+    progress: WristProgress = field(default_factory=WristProgress)
+
+    def update_piece_counts(self, pieces):
+        target = self.locked_piece
+        if target is None:
+            return
+        competitors = {
+            (piece.kind, piece.cell): piece.xy for piece in pieces
+            if (target.cell is None or piece.cell is not None)
+            and (piece.kind != target.kind or math.dist(piece.xy, target.xy) > motion_config.HANDLE_DIAMETER_MM)
+        }
+        # Keep real alternatives even if the arm hides them later. A one-frame fragment
+        # or an off-board candidate must not permanently latch a second board piece.
+        self.confirmed_competitors.update(
+            key for key in self.recent_competitors.keys() & competitors.keys()
+            if math.dist(self.recent_competitors[key], competitors[key]) <= motion_config.HANDLE_DIAMETER_MM)
+        self.recent_competitors = competitors
+        self.piece_count = 1 + len(self.confirmed_competitors)
+        self.same_kind_count = 1 + sum(kind == target.kind for kind, _ in self.confirmed_competitors)
 
 
 @dataclass(frozen=True)
@@ -57,6 +130,12 @@ class WristAcquisition:
     component: 'OrangeComponent | None' = None
     kind: str | None = None
     retry: bool = False
+
+    def error_to(self, reference):
+        if (reference is None or self.component is None or self.component.clipped
+                or not self.component.reliable_center or self.retry):
+            return None
+        return math.dist(self.component.center, reference)
 
 
 class S1Direction(Enum):
@@ -103,12 +182,22 @@ class WristMoveObservation:
 class WristSettling:
     deadline: float
     windows: list['OrangeComponent'] = field(default_factory=list)
+    retry_target: 'OrangeComponent | None' = None
+
+
+class WristSettleTimeout(ValueError):
+    """The current stationary measurement used its full time budget."""
+
+
+class XYPrecisionLimit(ValueError):
+    """An XY observation has no usable next PWM correction."""
 
 
 class WristServo(ttk.LabelFrame):
     def __init__(self, parent, app):
         super().__init__(parent, text='Wrist alignment', padding=8)
         self.app = app
+        self.pick_lift = PickLift(self)
         self.samples = []
         self.mapping = None
         self.reference = None
@@ -116,6 +205,7 @@ class WristServo(ttk.LabelFrame):
         self.height_mode = 'Hover'
         self.saved_profile = None
         self.pickup_centroid = None
+        self.teach_view = None
         self.setup_pickup = None
         self.frame_size = None
         self.capture = None
@@ -131,7 +221,7 @@ class WristServo(ttk.LabelFrame):
         self.backlash = None
         self.backlash_steps = 0
         self.travel_left = 0.0
-        self.best_xy_error = None
+        self.xy_progress = WristProgress()
         self.observation_retries = 0
         self.xy_confirmation_error = None
         self.s1_confirmation_center = None
@@ -170,6 +260,7 @@ class WristServo(ttk.LabelFrame):
         self.step_entry.pack(side='left', padx=(4, 8))
         for label, action in (
             ('Teach', self.teach),
+            ('Capture Teach view', self.capture_teach_view),
             ('Jog +X', lambda: self.jog(1, 0)),
             ('Jog −X', lambda: self.jog(-1, 0)),
             ('Jog +Y', lambda: self.jog(0, 1)),
@@ -194,7 +285,10 @@ class WristServo(ttk.LabelFrame):
         self.cell_entry.pack(side='left', padx=(4, 8))
         ttk.Button(overhead, text='Approach and align', command=self.start_approach).pack(side='left')
         ttk.Button(overhead, text='Approach XY', command=lambda: self.start_approach(empirical=True)).pack(side='left', padx=6)
+        ttk.Button(overhead, text='Pick & Lift', command=self.pick_lift.start).pack(side='left')
         ttk.Button(overhead, text='Inspect Overhead Pose', command=self.inspect_overhead_pose).pack(side='left', padx=6)
+        self.pick_controls = [widget for panel in (row, buttons, overhead) for widget in panel.winfo_children()
+                              if isinstance(widget, (ttk.Button, ttk.Entry, ttk.Combobox))]
         ttk.Label(self, textvariable=self.message, wraplength=740).pack(anchor='w')
         ttk.Label(self, textvariable=self.xy_measurement, wraplength=740).pack(anchor='w')
         self.load()
@@ -235,6 +329,7 @@ class WristServo(ttk.LabelFrame):
 
         self.taught_camera = profile.camera
         self.pickup_centroid = alignment.pickup_centroid
+        self.teach_view = alignment.teach_view
         self.reference = alignment.hover
         self.mapping = np.asarray(alignment.mapping)
         self.message.set(self.ready_message('Saved calibration loaded'))
@@ -300,7 +395,7 @@ class WristServo(ttk.LabelFrame):
             if camera != self.taught_camera:
                 raise ValueError('Wrist camera changed. Restore it or reset and teach again.')
             mapping = tuple(tuple(float(value) for value in row) for row in self.mapping)
-            alignment = WristAlignment(self.reference, mapping, self.pickup_centroid)
+            alignment = WristAlignment(self.reference, mapping, self.pickup_centroid, teach_view=self.teach_view)
             pickup = self.setup_pickup
             if pickup is None:
                 pickup = tuple(int(value) for value in self.pickup_centroid)
@@ -369,7 +464,8 @@ class WristServo(ttk.LabelFrame):
             self.preview = None
             preview.close()
 
-    def observe(self, camera, *, allow_coarse=False, discard_frames=cfg.WRIST_SETTLE_DISCARD_FRAMES, deadline=None):
+    def observe(self, camera, *, allow_coarse=False, discard_frames=cfg.WRIST_SETTLE_DISCARD_FRAMES,
+                deadline=None, verify_center=False, clear_area=None, collect_teach_view=False):
         import cv2
 
         from gui.wrist_preview import xy_measurement_text
@@ -391,7 +487,7 @@ class WristServo(ttk.LabelFrame):
             # Discard buffered frames from before the hardware settled.
             for index in range(discard_frames + cfg.PICKUP_SAMPLE_FRAMES):
                 if deadline is not None and monotonic() >= deadline:
-                    raise ValueError(self.xy_settle_timeout_message())
+                    raise WristSettleTimeout(self.xy_settle_timeout_message())
                 frame = source.read()
                 if index < discard_frames:
                     continue
@@ -399,7 +495,9 @@ class WristServo(ttk.LabelFrame):
                     self.wrist_move.first_frame_at = monotonic()
                 frame_size = self.validate_wrist_frame(frame, self.pickup_centroid)
                 mask = wrist_xy_mask(frame, color=color)
-                history.add(*largest_orange_component(mask, self.coarse_min_pixels))
+                history.add(*largest_orange_component(mask, self.coarse_min_pixels, verify_center=verify_center,
+                                                      clear_area=clear_area, pickup=self.pickup_centroid,
+                                                      teach_view=self.teach_view, collect_teach_view=collect_teach_view))
         except (OSError, SystemExit, cv2.error) as exc:
             raise ValueError(str(exc)) from exc
         self.xy_measurement.set(xy_measurement_text(history, self.pickup_centroid))
@@ -407,6 +505,11 @@ class WristServo(ttk.LabelFrame):
         if history.component.clipped and not allow_coarse:
             raise OrangeTargetUnavailable('Show the whole orange handle before Teach.')
         self.frame_size = frame_size
+        if collect_teach_view:
+            view = history.stable_teach_view()
+            if view is None:
+                raise ValueError('Teach needs one stable, fully in-frame orange silhouette.')
+            return replace(history.component, center=center, teach_view=view)
         return replace(history.component, center=center)
 
     def validate_wrist_frame(self, frame, pickup):
@@ -428,7 +531,18 @@ class WristServo(ttk.LabelFrame):
             self.approach = None
             approach.source.close()
 
-    def stop(self, message):
+    def set_pick_controls(self, *, active):
+        for widget in self.pick_controls:
+            widget.state(['disabled' if active else '!disabled'])
+        self.app.update_motion_controls()
+
+    def stop(self, message, *, hold_for_pick=True):
+        if self.pick_lift.active:
+            self.pick_lift.abort(message, hold=hold_for_pick)
+        else:
+            self.end_wrist_stage(message)
+
+    def end_wrist_stage(self, message):
         if self.pending is not None:
             self.after_cancel(self.pending)
             self.pending = None
@@ -436,7 +550,7 @@ class WristServo(ttk.LabelFrame):
             self.app.client.log.append(f'[Wrist XY #{self.wrist_move.number}] No accepted after-move centroid. {message}')
             self.wrist_move = None
         if self.remaining or self.wrist_jog is not None:
-            if self.approach is not None and self.approach.empirical:
+            if self.approach is not None:
                 message = self.approach_status(message)
                 self.app.client.log.append(f'[Overhead] {message}')
             self.message.set(message)
@@ -467,6 +581,8 @@ class WristServo(ttk.LabelFrame):
         self.mapping = None
         self.reference = None
         self.pickup_centroid = None
+        self.teach_view = None
+        self.xy_progress = WristProgress()
         self.frame_size = None
         self.xy_measurement.set('')
         if self.preview is not None:
@@ -550,25 +666,31 @@ class WristServo(ttk.LabelFrame):
         self.check_lower_clearance(pose, mode)
         return mode, alignment
 
+    def xy_tolerance(self, mode=None):
+        if (mode or self.height_mode) == 'Lower':
+            return cfg.WRIST_LOWER_XY_ALIGNMENT_PX
+        return cfg.WRIST_HOVER_XY_ALIGNMENT_PX
+
     def preview_reference(self):
         if self.reference is None:
-            return None, ''
+            return None, '', None, None, None
         if self.camera_index() != self.taught_camera:
-            return None, 'Restore the camera used for Teach before aligning XY.'
+            return None, 'Restore the camera used for Teach before aligning XY.', None, None, None
         pose = self.app.cartesian.current_pose
         if pose is None:
-            return None, 'XY correction needs a known, settled arm pose.'
+            return None, 'XY correction needs a known, settled arm pose.', None, None, None
         try:
             if (not self.remaining and self.wrist_jog is None and self.mapping is not None
                     and self.pose_differences(pose, self.reference)):
                 other = self.other_alignment_at_pose(pose)
                 if other is not None:
-                    _, alignment = other
-                    return alignment.pickup_centroid, ''
+                    mode, alignment = other
+                    return alignment.pickup_centroid, '', self.xy_tolerance(mode), alignment.teach_view, None
             self.check_hover(pose)
         except ValueError as exc:
-            return None, str(exc)
-        return self.pickup_centroid, ''
+            return None, str(exc), None, None, None
+        tolerance = self.xy_tolerance() if self.mapping is not None else None
+        return self.pickup_centroid, '', tolerance, self.teach_view, self.xy_progress.clear_area
 
     def jog(self, dx, dy):
         if self.remaining or self.wrist_jog is not None:
@@ -594,7 +716,7 @@ class WristServo(ttk.LabelFrame):
             target = self.xy_target(start, model, x + dx * step, y + dy * step, reference)
             direction = S1Direction.from_move(start, target)
             if assisted and self.needs_backlash_probe(direction):
-                handle = self.observe(self.camera_index())
+                handle = self.observe(self.camera_index(), verify_center=self.teach_view is not None)
                 self.start_backlash_probe(direction, pose, handle)
                 self.backlash_steps = 0
                 self.travel_left = cfg.WRIST_XY_RANGE_MM
@@ -761,9 +883,16 @@ class WristServo(ttk.LabelFrame):
         return None
 
     def send_xy(self, start, target, *, tracked=False):
-        self.app.move_cartesian(start, target, wrist=tracked)
-        if not self.app.syncing:
+        if self.pick_lift.active:
+            if self.pick_lift.phase == PickPhase.LOWER_ALIGN:
+                self.pick_lift.require_center(self.app.cartesian.model().forward_pwm(target).tcp[:2])
+            sent = self.app.move_cartesian(start, target, wrist=tracked, pick=True)
+        else:
+            sent = self.app.move_cartesian(start, target, wrist=tracked)
+        if sent is False or not self.app.syncing:
             raise ValueError('Controller did not accept the move.')
+        if self.pick_lift.active:
+            self.pick_lift.command_sent()
         if self.preview is not None:
             self.preview.clear_samples()
         return target
@@ -898,7 +1027,7 @@ class WristServo(ttk.LabelFrame):
                 return
             base -= probe.direction.value
         if fine_limit is not None:
-            raise ValueError('XY precision limit reached. No effective S1 probe fits the fine correction.')
+            raise XYPrecisionLimit('XY precision limit reached. No effective S1 probe fits the fine correction.')
         raise ValueError(f'S1 movement unconfirmed within the remaining travel and PWM resolution ({self.backlash_steps} backlash steps).')
 
     def continue_wrist_jog(self):
@@ -909,7 +1038,7 @@ class WristServo(ttk.LabelFrame):
             self.check_hover(pose)
             if start != self.expected or self.camera_index() != self.taught_camera:
                 raise ValueError('Arm command or camera changed during the wrist jog.')
-            handle = self.observe(self.taught_camera)
+            handle = self.observe(self.taught_camera, verify_center=self.teach_view is not None)
             self.log_wrist_move_result(handle)
             if jog.finishing:
                 self.finish_wrist_jog(jog, handle)
@@ -975,11 +1104,13 @@ class WristServo(ttk.LabelFrame):
                 self.check_hover(pose)
                 if self.teach_blocked or (start[0] != self.teach_s1_pwm and self.s1_direction == S1Direction.UNKNOWN):
                     raise ValueError('S1 movement is unconfirmed. Use a supervised Teach jog before recording this point.')
-            center = self.observe(camera).center
+            target = self.observe(camera, collect_teach_view=not self.samples, verify_center=self.teach_view is not None)
+            center = target.center
             deltas = self.teach_deltas
             if not self.samples:
                 self.reference = HoverPose(pose.tcp, pose.pitch_deg, pose.roll_deg)
                 self.pickup_centroid = center
+                self.teach_view = target.teach_view
             else:
                 origin_pose, origin_center = self.teach_origin or self.samples[-1]
                 xy_step = tuple(a - b for a, b in zip(pose.tcp[:2], origin_pose.tcp[:2]))
@@ -1035,13 +1166,53 @@ class WristServo(ttk.LabelFrame):
             return
         self.settled_step()
 
-    def begin_xy(self, pose):
+    def capture_teach_view(self):
+        """Record the centered silhouette at a saved Teach pose without changing its mapping."""
+        if self.remaining or self.wrist_jog is not None:
+            return
+        try:
+            profile = load_wrist_profile()
+            camera = self.camera_index()
+            lower = self.height_mode == 'Lower'
+            alignment = None
+            if profile is not None:
+                alignment = profile.lower_alignment if lower else profile.alignment
+            if (alignment is None or alignment.pickup_centroid is None or not alignment.matches_kinematics
+                    or self.mapping is None or camera != profile.camera or camera != self.taught_camera
+                    or self.reference != alignment.hover or self.pickup_centroid != alignment.pickup_centroid):
+                raise ValueError('Load the saved XY reference for this height and camera first.')
+            _, _, pose = self.pose()
+            self.check_hover(pose)
+            target = self.observe(camera, collect_teach_view=True)
+            if self.frame_size != profile.frame_size:
+                raise ValueError('Restore the saved wrist resolution.')
+            error = math.dist(target.center, alignment.pickup_centroid)
+            if error > cfg.PICKUP_CENTER_JITTER_PX:
+                raise ValueError(f'Center the jaws at the saved Teach pose first. Centroid is {error:.1f} px away.')
+            updated = replace(alignment, teach_view=target.teach_view)
+            profile = replace(profile, lower_alignment=updated) if lower else replace(profile, alignment=updated)
+            save_wrist_profile(profile)
+            self.saved_profile = profile
+            self.teach_view = updated.teach_view
+            if self.preview is not None:
+                self.preview.clear_samples()
+            bias = self.teach_view.centroid_minus_rim
+            source = 'rim offset unavailable' if bias is None else f'centroid minus rim ({bias[0]:+.1f}, {bias[1]:+.1f}) px'
+            message = f'{self.height_mode} Teach view saved. Orange area {self.teach_view.area:,} px. {source}.'
+            self.app.client.log.append(f'[Teach] {message}')
+            self.message.set(message)
+        except (ImportError, OSError, ValueError) as exc:
+            self.message.set(str(exc))
+        finally:
+            self.release()
+
+    def begin_xy(self, pose, *, clear_area=None):
         max_moves = cfg.WRIST_HOVER_XY_MAX_MOVES if self.height_mode == 'Hover' else cfg.WRIST_XY_MAX_MOVES
         step = self.step_mm()
         self.xy_reference = self.local_reference(pose)
         self.travel_left = min(self.local_xy_range(), max_moves * step)
         self.backlash_steps = 0
-        self.best_xy_error = None
+        self.xy_progress = WristProgress(clear_area=clear_area)
         self.observation_retries = 0
         self.xy_confirmation_error = None
         self.s1_confirmation_center = None
@@ -1204,13 +1375,22 @@ class WristServo(ttk.LabelFrame):
             raise ValueError(self.empirical_hover_requirement())
         return height
 
-    def start_approach(self, *, empirical=False):
+    def selected_overhead_cell(self):
+        text = self.cell_entry.get().strip()
+        if not text:
+            return None
+        row, col = map(int, text.split(','))
+        if not all(0 <= value < cfg.GRID_CELLS for value in (row, col)):
+            raise ValueError('Enter a zero-based board cell as row,column.')
+        return row, col
+
+    def start_approach(self, *, empirical=False, cell_override=None):
         if self.remaining or self.wrist_jog is not None:
             return
         if not empirical and self.height_mode != 'Hover':
             self.message.set('Select the Hover XY reference before the overhead approach.')
             return
-        if not empirical and self.mapping is None:
+        if not empirical and (self.mapping is None or self.pickup_centroid is None):
             message = (f'Hover Teach incomplete ({len(self.samples)}/3). '
                        'Load a saved Hover reference or finish Hover Teach before starting the approach.')
             self.app.client.log.append(f'[Overhead] {message}')
@@ -1235,91 +1415,120 @@ class WristServo(ttk.LabelFrame):
                 raise ValueError('Restore the taught wrist camera before approaching.')
             if camera == wrist_camera:
                 raise ValueError('Choose a different index for the overhead camera.')
-            text = self.cell_entry.get().strip()
-            cell = None
-            if text:
-                row, col = map(int, text.split(','))
-                if not all(0 <= value < cfg.GRID_CELLS for value in (row, col)):
-                    raise ValueError('Enter a zero-based board cell as row,column.')
-                cell = row, col
+            cell = cell_override if cell_override is not None else self.selected_overhead_cell()
             pose = self.pose()[2]
+            handoff_reference = None
+            handoff_view = None
+            frame_size = self.frame_size
             if empirical:
                 self.empirical_approach_height(pose)
+                if self.pick_lift.active:
+                    profile = self.pick_lift.profile
+                    handoff_reference = profile.alignment.pickup_centroid
+                    handoff_view = profile.alignment.teach_view
+                    frame_size = profile.frame_size
             else:
                 self.check_hover(pose)
+                handoff_reference = self.pickup_centroid
+                handoff_view = self.teach_view
+            if handoff_reference is not None and (
+                    not math.isfinite(cfg.APPROACH_HANDOFF_MAX_ERROR_PX) or cfg.APPROACH_HANDOFF_MAX_ERROR_PX <= 0):
+                raise ValueError('Set APPROACH_HANDOFF_MAX_ERROR_PX to a positive finite pixel distance.')
             origin = HoverPose(pose.tcp, pose.pitch_deg, pose.roll_deg)
             tracker = BoardTracker(load_layout())
             self.close_preview()
             self.approach = OverheadRun(tracker, self.piece_entry.get(), cell, origin, FrameSource(camera),
-                                        empirical=empirical, wrist_camera=wrist_camera)
+                                        empirical=empirical, wrist_camera=wrist_camera,
+                                        handoff_reference=handoff_reference, handoff_view=handoff_view)
             if empirical:
-                self.capture = FrameSource(wrist_camera, frame_size=self.frame_size, wrist=True)
+                self.frame_size = frame_size
+                self.capture = FrameSource(wrist_camera, frame_size=frame_size, wrist=True)
         except (ImportError, OSError, ValueError, SystemExit) as exc:
             self.stop(str(exc))
             return
         self.approach_step()
 
-    def try_wrist_handoff(self, pose):
-        from vision.pickup import OrangeTargetUnavailable
+    def observe_taught_wrist_acquisition(self):
+        from vision.pickup import OrangeTargetOccluded, OrangeTargetUnavailable, OrangeTargetUnstable
 
         camera = self.camera_index()
         if camera != self.taught_camera:
             raise ValueError('Wrist camera settings changed during the approach.')
-        approach = self.approach
-        if math.dist(pose.tcp[:2], approach.target) > cfg.WRIST_XY_RANGE_MM:
-            return False
         try:
-            target = self.observe(camera, allow_coarse=True, discard_frames=cfg.APPROACH_WRIST_DISCARD_FRAMES)
-        except OrangeTargetUnavailable:
-            return False
-        self.begin_xy(pose)
-        self.app.client.log.append(f'[Handoff] Wrist acquired the orange handle after '
-                                   f'{approach.moves} overhead move(s). Starting wrist XY alignment.')
-        self.release_overhead()
-        self.settled_step(first_target=target)
-        return True
+            target = self.observe(camera, allow_coarse=True, discard_frames=cfg.APPROACH_WRIST_DISCARD_FRAMES,
+                                  verify_center=True, clear_area=self.approach.progress.clear_area)
+        except OrangeTargetOccluded as exc:
+            return WristAcquisition('orange handle obscured', exc.component, retry=True)
+        except OrangeTargetUnstable as exc:
+            return WristAcquisition(str(exc), retry=True)
+        except OrangeTargetUnavailable as exc:
+            return WristAcquisition(str(exc))
+        if target.clipped:
+            return WristAcquisition('orange handle clipped by frame edge', target, retry=True)
+        return WristAcquisition('stable handle', target)
 
     def observe_wrist_acquisition(self, camera):
         """Use fresh centroid samples at this settled pose without consulting Teach."""
-        from vision.pickup import (OrangeTargetUnavailable, WristCentroidWindow, largest_orange_component,
-                                   wrist_piece_kind, wrist_xy_mask)
+        from vision.pickup import (OrangeTargetOccluded, OrangeTargetUnavailable, OrangeTargetUnstable,
+                                   WristCentroidWindow, largest_orange_component, wrist_piece_kind, wrist_xy_mask)
 
         if self.camera_index() != camera:
             raise ValueError('Wrist camera settings changed during Approach XY.')
         color = load_wrist_color(camera)
         history = WristCentroidWindow()
         saw_full_candidate = False
+        approach = self.approach
+        clear_area = approach.progress.clear_area if approach is not None else None
+        pickup = approach.handoff_reference if approach is not None else None
+        teach_view = approach.handoff_view if approach is not None else None
         for _ in range(cfg.APPROACH_WRIST_DISCARD_FRAMES):
             self.capture.read()
         for _ in range(cfg.PICKUP_SAMPLE_FRAMES):
             frame = self.capture.read()
             self.validate_wrist_frame(frame, None)
-            component, count = largest_orange_component(wrist_xy_mask(frame, color=color), self.coarse_min_pixels)
+            component, count = largest_orange_component(wrist_xy_mask(frame, color=color), self.coarse_min_pixels,
+                                                         verify_center=True, clear_area=clear_area, pickup=pickup,
+                                                         teach_view=teach_view)
             if count == 1 and not component.clipped:
                 saw_full_candidate = True
             history.add(component, count)
         if history.candidates > 1:
-            return WristAcquisition(f'{history.candidates} orange candidates, ambiguous', retry=True)
+            return WristAcquisition(f'{history.candidates} orange candidates, ambiguous', history.component, retry=True)
         if history.candidates == 1 and history.component.clipped:
-            return WristAcquisition('orange handle clipped by frame edge', retry=saw_full_candidate)
+            return WristAcquisition('orange handle clipped by frame edge', history.component, retry=saw_full_candidate)
         try:
             center = history.stable_center()
+        except OrangeTargetOccluded as exc:
+            return WristAcquisition('orange handle obscured', exc.component, retry=True)
+        except OrangeTargetUnstable as exc:
+            return WristAcquisition(str(exc), history.component, retry=True)
         except OrangeTargetUnavailable as exc:
-            return WristAcquisition(str(exc), retry=saw_full_candidate)
+            return WristAcquisition(str(exc))
         component = replace(history.component, center=center)
         kind = wrist_piece_kind(frame, component)
-        return WristAcquisition(f'stable handle, {component.area:,} px', component, kind)
+        return WristAcquisition('stable handle', component, kind)
 
     def approach_status(self, message):
         approach = self.approach
         error = approach.overhead_error_mm
         overhead = 'unavailable' if error is None else f'{error:.1f} mm'
-        return f'{message}\nOverhead error: {overhead} | Wrist: {approach.wrist_status}'
+        error = approach.wrist_error_px
+        wrist = 'unavailable' if error is None else f'{error:.1f} px'
+        return (f'{message}\nOverhead error: {overhead} | Wrist error: {wrist} | Wrist: {approach.wrist_status}'
+                f'\n{approach.progress.status()}')
 
-    def finish_or_hold_for_wrist(self, start, detection):
+    def record_approach_wrist(self, detection):
         approach = self.approach
         approach.wrist_status = detection.status
+        approach.wrist_error_px = detection.error_to(approach.handoff_reference)
         if detection.component is not None:
+            approach.wrist_status += f' | {detection.component.center_status()}'
+
+    def finish_or_hold_for_wrist(self, start, detection, pose=None):
+        approach = self.approach
+        self.record_approach_wrist(detection)
+        target = detection.component
+        if target is not None and target.reliable_center and not target.clipped and not detection.retry:
             if detection.kind is not None and detection.kind != approach.kind:
                 approach.wrist_status += f', saw {detection.kind}, looking for {approach.kind}'
             elif approach.same_kind_count > 1:
@@ -1327,18 +1536,62 @@ class WristServo(ttk.LabelFrame):
             elif approach.piece_count > 1 and detection.kind is None:
                 approach.wrist_status += ', piece type not confirmed'
             else:
-                self.stop(f'Wrist target acquired. Approach XY stopped at Hover after {approach.moves} move(s).')
+                approach.progress.update_area(target)
+                error = approach.wrist_error_px
+                if error is not None:
+                    action = approach.progress.update_error(error)
+                    if action == WristErrorAction.STOP:
+                        self.stop(f'Overhead approach stopped after a wrist error increase. {approach.progress.status()}')
+                        return True
+                    if action == WristErrorAction.CONFIRM:
+                        approach.wrist_retries = 0
+                        return self.hold_for_wrist(start, 'Wrist error grew. Holding at Hover to confirm.')
+                    if error > cfg.APPROACH_HANDOFF_MAX_ERROR_PX:
+                        approach.wrist_retries = 0
+                        approach.wrist_status += f', outside the {cfg.APPROACH_HANDOFF_MAX_ERROR_PX:g} px handoff range'
+                        return False
+                if not approach.empirical and math.dist(pose.tcp[:2], approach.target) > cfg.WRIST_XY_RANGE_MM:
+                    approach.wrist_status += ', outside the overhead handoff area'
+                    return False
+                pending = approach.recent_competitors.keys() - approach.confirmed_competitors
+                if any(detection.kind is None or kind == approach.kind for kind, _ in pending):
+                    return self.hold_for_wrist(start, 'Holding at Hover to confirm additional overhead candidates.')
+                self.complete_wrist_handoff(pose, target)
                 return True
 
+        approach.progress.change_px = None
         if not detection.retry:
+            if approach.progress.error_px is not None:
+                self.stop('Wrist target lost during overhead approach.')
+                return True
             approach.wrist_retries = 0
             return False
+        return self.hold_for_wrist(start, 'Holding at Hover to confirm the wrist target.')
+
+    def complete_wrist_handoff(self, pose, target):
+        approach = self.approach
+        if approach.empirical:
+            message = f'Wrist target acquired. Approach XY stopped at Hover after {approach.moves} move(s).'
+            if self.pick_lift.active:
+                self.end_wrist_stage(message)
+                self.pick_lift.approach_complete(approach.target, clear_area=approach.progress.clear_area)
+            else:
+                self.stop(message)
+            return
+        self.begin_xy(pose, clear_area=approach.progress.clear_area)
+        message = f'Wrist acquired the orange handle after {approach.moves} overhead move(s). Starting wrist XY alignment.'
+        self.app.client.log.append(f'[Handoff] {self.approach_status(message)}')
+        self.release_overhead()
+        self.settled_step(first_target=target)
+
+    def hold_for_wrist(self, start, reason):
+        approach = self.approach
         if approach.wrist_retries >= cfg.WRIST_XY_SETTLE_RETRIES:
             self.stop('Wrist target not acquired. Detection did not settle while holding at Hover.')
             return True
         approach.wrist_retries += 1
         self.expected = start
-        message = self.approach_status(f'Holding at Hover to confirm the wrist target '
+        message = self.approach_status(f'{reason} Wrist retry '
                                        f'({approach.wrist_retries}/{cfg.WRIST_XY_SETTLE_RETRIES}).')
         self.message.set(message)
         self.app.client.log.append(f'[Overhead] {message}')
@@ -1355,6 +1608,10 @@ class WristServo(ttk.LabelFrame):
         approach = self.approach
         if approach is None:
             return
+        approach.overhead_error_mm = None
+        approach.wrist_error_px = None
+        approach.wrist_status = 'checking'
+        approach.progress.change_px = None
         try:
             start, model, pose = self.pose()
             if approach.empirical:
@@ -1365,36 +1622,33 @@ class WristServo(ttk.LabelFrame):
                 raise ValueError('Arm command changed during the overhead approach.')
             first_observation = approach.target is None
             if approach.empirical:
-                approach.overhead_error_mm = None
-                approach.wrist_status = 'checking'
                 try:
                     wrist = self.observe_wrist_acquisition(approach.wrist_camera)
                 except (OSError, ValueError, SystemExit, cv2.error) as exc:
                     approach.wrist_status = 'check failed'
                     raise ValueError(f'Wrist camera check failed. {exc}') from exc
-                approach.wrist_status = wrist.status
-            if not approach.empirical and not first_observation and self.try_wrist_handoff(pose):
-                return
+            else:
+                wrist = self.observe_taught_wrist_acquisition()
+            self.record_approach_wrist(wrist)
             for _ in range(4):
                 frame = approach.source.read()
-            if approach.empirical:
-                try:
+            try:
+                if approach.empirical:
                     camera, pieces = observe_overhead_pieces(frame, approach.tracker)
-                except ValueError:
-                    # A lost board pose rules out another motion. A locked wrist target can still end the run.
-                    if not first_observation and self.finish_or_hold_for_wrist(start, wrist):
-                        return
-                    raise
-                approach.piece_count = max(approach.piece_count, len(pieces))
-                approach.same_kind_count = max(approach.same_kind_count,
-                                               sum(piece.kind == approach.kind for piece in pieces))
+                else:
+                    camera, piece_xy = observe_overhead_piece(frame, approach.tracker, approach.kind, approach.cell)
+            except ValueError:
+                # A locked wrist target can still end the approach when the overhead board pose is lost.
+                if not first_observation and self.finish_or_hold_for_wrist(start, wrist, pose):
+                    return
+                raise
+            if approach.empirical:
                 if first_observation:
                     approach.locked_piece = select_overhead_piece(pieces, approach.kind, approach.cell)
                     piece_xy = approach.locked_piece.xy if approach.locked_piece is not None else None
-                else:
+                approach.update_piece_counts(pieces)
+                if not first_observation:
                     piece_xy = visible_locked_piece_xy(approach.locked_piece, pieces, approach.same_kind_count)
-            else:
-                camera, piece_xy = observe_overhead_piece(frame, approach.tracker, approach.kind, approach.cell)
             if first_observation:
                 if piece_xy is None:
                     message = 'The overhead camera cannot see the selected piece.'
@@ -1404,73 +1658,64 @@ class WristServo(ttk.LabelFrame):
                 approach.target = piece_xy
                 self.app.client.log.append(f'[Overhead] Saved {approach.kind} at arm X {piece_xy[0]:.1f}, '
                                            f'Y {piece_xy[1]:.1f} mm (cell filter {approach.cell}).')
-                if not approach.empirical and self.try_wrist_handoff(pose):
-                    return
             yaw_deg = model.pwm_to_angles(start)[0]
-            if approach.empirical:
-                if approach.tracker.gripper_tag is None:
-                    if self.finish_or_hold_for_wrist(start, wrist):
-                        return
-                    raise GripperTagUnavailable('Gripper tag 4 could not be decoded in the overhead frame.')
-                pitch = cfg.EMPIRICAL_OVERHEAD_PITCH_DEG
-                tcp, _, _ = estimate_tcp_from_tag_ray(
-                    camera, approach.tracker.gripper_tag, closed_tcp_z_mm=pose.tcp[2], yaw_deg=yaw_deg,
-                    pitch_deg=pose.pitch_deg, tag_to_tcp_mm=cfg.EMPIRICAL_OVERHEAD_OPEN[1], lateral_mm=model.lateral_mm,
-                    tag_height_mm=tag_height, actual_pitch_deg=pitch)
-                observation = ApproachObservation(piece_xy, tcp[:2], tcp[2], abs(pitch + 90.0))
-                approach.overhead_error_mm = math.dist(approach.target, observation.grip_xy)
-                expected_z = pose.tcp[2]
-                stop_error_mm = cfg.EMPIRICAL_APPROACH_MIN_ERROR_MM
-            else:
-                expected_z = self.approach_hover_height(pose)
-                observation = observe_approach(camera, piece_xy, approach.tracker.gripper_tag,
-                                               expected_z=expected_z, commanded_yaw_pitch=(yaw_deg, pose.pitch_deg))
-                stop_error_mm = cfg.APPROACH_MIN_ERROR_MM
+            try:
+                if approach.empirical:
+                    if approach.tracker.gripper_tag is None:
+                        raise GripperTagUnavailable('Gripper tag 4 could not be decoded in the overhead frame.')
+                    pitch = cfg.EMPIRICAL_OVERHEAD_PITCH_DEG
+                    tcp, _, _ = estimate_tcp_from_tag_ray(
+                        camera, approach.tracker.gripper_tag, closed_tcp_z_mm=pose.tcp[2], yaw_deg=yaw_deg,
+                        pitch_deg=pose.pitch_deg, tag_to_tcp_mm=cfg.EMPIRICAL_OVERHEAD_OPEN[1],
+                        lateral_mm=model.lateral_mm, tag_height_mm=tag_height, actual_pitch_deg=pitch)
+                    observation = ApproachObservation(piece_xy, tcp[:2], tcp[2], abs(pitch + 90.0))
+                    expected_z = pose.tcp[2]
+                    stop_error_mm = cfg.EMPIRICAL_APPROACH_MIN_ERROR_MM
+                else:
+                    expected_z = self.approach_hover_height(pose)
+                    observation = observe_approach(camera, piece_xy, approach.tracker.gripper_tag,
+                                                   expected_z=expected_z, commanded_yaw_pitch=(yaw_deg, pose.pitch_deg))
+                    stop_error_mm = cfg.APPROACH_MIN_ERROR_MM
+            except GripperTagUnavailable:
+                if not self.finish_or_hold_for_wrist(start, wrist, pose):
+                    self.wait_for_approach_tag(start)
+                return
             approach.tag_retries = 0
+            approach.overhead_error_mm = math.dist(approach.target, observation.grip_xy)
             delta = approach_correction(observation, pose.tcp[2], approach.target, expected_z=expected_z,
                                         stop_error_mm=stop_error_mm)
-            error = math.dist(approach.target, observation.grip_xy)
-            if approach.empirical and self.finish_or_hold_for_wrist(start, wrist):
+            if self.finish_or_hold_for_wrist(start, wrist, pose):
                 return
             if delta is None:
-                if approach.empirical:
-                    self.stop(f'Wrist target not acquired. Overhead estimate reached the {stop_error_mm:g} mm limit.')
-                    return
-                raise ValueError('Overhead estimate is close, but the wrist cannot see a stable orange target.')
+                self.stop(f'Wrist target not acquired. Overhead estimate reached the {stop_error_mm:g} mm limit.')
+                return
             if self.remaining == 1:
                 raise ValueError('Overhead approach reached its move limit.')
+            delta = tuple(approach.progress.step_scale * axis for axis in delta)
             x, y = pose.tcp[:2]
             self.expected = self.move_xy(start, model, x + delta[0], y + delta[1], approach.origin,
                                          range_mm=cfg.APPROACH_RANGE_MM)
             approach.moves += 1
-            self.app.client.log.append(f'[Overhead] Move {approach.moves}: estimated error {error:.1f} mm, commanded '
-                                       f'dX {delta[0]:+.1f}, dY {delta[1]:+.1f} mm.')
-            self.remaining -= 1
-            if approach.empirical:
-                self.message.set(self.approach_status('Approach XY correcting toward the saved target.'))
-            else:
-                self.message.set(f'Overhead approach, {error:.1f} mm from the {approach.kind}. '
-                                 f'Tag tilt {observation.grip_tilt_deg:.1f}°.')
-        except GripperTagUnavailable:
-            if approach.tag_retries == cfg.APPROACH_TAG_RETRIES:
-                message = 'Overhead approach stopped. Tag 4 could not be decoded after waiting at the settled pose.'
-                if not approach.empirical:
-                    self.app.client.log.append(f'[Overhead] {message}')
-                self.stop(message)
-                return
-            approach.tag_retries += 1
-            self.expected = start
-            message = (f'Holding position and looking for tag 4 '
-                       f'({approach.tag_retries}/{cfg.APPROACH_TAG_RETRIES}).')
-            if approach.empirical:
-                message = self.approach_status(message)
+            message = self.approach_status(f'Overhead approach move {approach.moves}: '
+                                           f'commanded dX {delta[0]:+.1f}, dY {delta[1]:+.1f} mm.')
             self.app.client.log.append(f'[Overhead] {message}')
+            self.remaining -= 1
             self.message.set(message)
-            self.pending = self.after(cfg.APPROACH_SETTLE_MS, self.approach_step)
         except (OSError, ValueError, SystemExit, cv2.error) as exc:
-            if not approach.empirical:
-                self.app.client.log.append(f'[Overhead] {exc}')
-            self.stop(f'Approach XY stopped. {exc}' if approach.empirical else str(exc))
+            self.stop(f'Overhead approach stopped. {exc}')
+
+    def wait_for_approach_tag(self, start):
+        approach = self.approach
+        if approach.tag_retries == cfg.APPROACH_TAG_RETRIES:
+            self.stop('Overhead approach stopped. Tag 4 could not be decoded after waiting at the settled pose.')
+            return
+        approach.tag_retries += 1
+        self.expected = start
+        message = self.approach_status(f'Holding position and looking for tag 4 '
+                                       f'({approach.tag_retries}/{cfg.APPROACH_TAG_RETRIES}).')
+        self.app.client.log.append(f'[Overhead] {message}')
+        self.message.set(message)
+        self.pending = self.after(cfg.APPROACH_SETTLE_MS, self.approach_step)
 
     def alignment_pose(self):
         camera = self.camera_index()
@@ -1486,20 +1731,19 @@ class WristServo(ttk.LabelFrame):
             raise ValueError('Arm command changed during alignment.')
         return camera, start, model, pose, reference
 
-    def schedule_settled_step(self, delay_ms, *, started_at=None):
+    def schedule_settled_step(self, delay_ms, *, started_at=None, retry_target=None):
         started_at = monotonic() if started_at is None else started_at
-        self.xy_settling = WristSettling(started_at + cfg.WRIST_XY_SETTLE_TIMEOUT_MS / 1000)
+        self.xy_settling = WristSettling(started_at + cfg.WRIST_XY_SETTLE_TIMEOUT_MS / 1000, retry_target=retry_target)
         self.pending = self.after(delay_ms, self.settled_step)
 
     @staticmethod
     def xy_settle_timeout_message():
-        return ('XY stopped. Wrist centroid did not settle within '
-                f'{cfg.WRIST_XY_SETTLE_TIMEOUT_MS / 1000:g} s.')
+        return f'Wrist centroid did not settle within {cfg.WRIST_XY_SETTLE_TIMEOUT_MS / 1000:g} s.'
 
     def settled_step(self, *, first_target: 'OrangeComponent | None' = None):
         from statistics import median
 
-        from vision.pickup import OrangeTargetUnstable, overlapping_bounds
+        from vision.pickup import OrangeTargetOccluded, OrangeTargetUnstable, overlapping_bounds
 
         self.pending = None
         try:
@@ -1511,29 +1755,38 @@ class WristServo(ttk.LabelFrame):
                 self.xy_settling = state
 
             if monotonic() >= state.deadline:
-                raise ValueError(self.xy_settle_timeout_message())
+                raise WristSettleTimeout(self.xy_settle_timeout_message())
             try:
                 target = (first_target if first_target is not None
-                          else self.observe(camera, allow_coarse=True, deadline=state.deadline))
-            except OrangeTargetUnstable as exc:
+                          else self.observe(camera, allow_coarse=True, deadline=state.deadline, verify_center=True,
+                                            clear_area=self.xy_progress.clear_area))
+                if not target.reliable_center:
+                    raise OrangeTargetOccluded(target)
+            except (OrangeTargetOccluded, OrangeTargetUnstable) as exc:
                 state.windows.clear()
+                self.xy_progress.change_px = None
                 detail = str(exc)
             else:
                 windows = state.windows
-                if windows and not overlapping_bounds(windows[-1].bounds, target.bounds):
+                previous = windows[-1] if windows else state.retry_target
+                if previous is not None and not overlapping_bounds(previous.bounds, target.bounds):
                     raise ValueError('Orange target changed while waiting for XY to settle.')
                 if target.clipped:
                     self.check_alignment_visibility(target)
-                if windows and windows[-1].clipped != target.clipped:
+                if windows and (windows[-1].clipped != target.clipped
+                                or windows[-1].center_quality != target.center_quality):
                     windows.clear()
                 windows.append(target)
                 spread = max(math.dist(a.center, b.center) for a in windows for b in windows)
-                while spread > cfg.WRIST_XY_SETTLE_WINDOW_SPREAD_PX:
+                allowed_spread = (cfg.WRIST_LOWER_XY_SETTLE_SPREAD_PX if self.height_mode == 'Lower'
+                                  else cfg.WRIST_HOVER_XY_SETTLE_SPREAD_PX)
+                while spread > allowed_spread:
                     windows.pop(0)
                     spread = max(math.dist(a.center, b.center) for a in windows for b in windows)
                 need = cfg.WRIST_XY_SETTLE_WINDOWS
                 detail = (f'Centroid ({target.center[0]:.1f}, {target.center[1]:.1f}) px, '
-                          f'{len(windows)}/{need} agreeing series, spread {spread:.1f} px.')
+                          f'{len(windows)}/{need} agreeing series, spread {spread:.1f}/{allowed_spread:g} px. '
+                          f'{target.center_status()}')
                 if len(windows) >= need and monotonic() < state.deadline:
                     center = tuple(median(values) for values in zip(*(sample.center for sample in windows)))
                     elapsed = cfg.WRIST_XY_SETTLE_TIMEOUT_MS + (monotonic() - state.deadline) * 1000
@@ -1542,36 +1795,58 @@ class WristServo(ttk.LabelFrame):
                     self.step(first_target=replace(target, center=center))
                     return
             self.message.set(f'Holding for wrist centroid to settle. {detail}')
-            self.app.client.log.append(f'[Wrist settle] {detail}')
+            self.app.client.log.append(f'[Wrist settle] {detail} {self.xy_progress.status()}')
             remaining_ms = int((state.deadline - monotonic()) * 1000)
             if remaining_ms <= 0:
-                raise ValueError(self.xy_settle_timeout_message())
+                raise WristSettleTimeout(self.xy_settle_timeout_message())
             self.pending = self.after(min(cfg.WRIST_XY_SETTLE_POLL_MS, remaining_ms), self.settled_step)
+        except WristSettleTimeout as exc:
+            latest = state.windows[-1] if state.windows else None
+            if state.retry_target is None and latest is not None and latest.reliable_center and not latest.clipped:
+                message = f'{exc} Retrying once while holding position. {latest.center_status()}'
+                self.app.client.log.append(f'[Wrist settle] {message}')
+                self.message.set(message)
+                self.schedule_settled_step(0, retry_target=latest)
+            else:
+                message = f'XY stopped. {exc}'
+                self.app.client.log.append(f'[Wrist settle] {message}')
+                self.stop(message)
         except (ImportError, ValueError) as exc:
             self.app.client.log.append(f'[Wrist settle] {exc}')
             self.stop(str(exc))
 
     def check_alignment_visibility(self, target):
-        if target.clipped and (self.best_xy_error is not None or self.xy_confirmation_error is not None
+        if target.clipped and (self.xy_progress.error_px is not None or self.xy_confirmation_error is not None
                                or self.s1_confirmation_center is not None):
             raise ValueError('The orange handle became partly hidden during XY alignment. Restore it to view.')
+
+    def finish_alignment(self, message):
+        if self.pick_lift.active:
+            self.end_wrist_stage(message)
+            self.pick_lift.alignment_complete(message)
+        else:
+            self.stop(message)
 
     def step(self, *, first_target: 'OrangeComponent | None' = None):
         self.pending = None
         try:
-            from vision.pickup import OrangeTargetUnstable
+            from vision.pickup import OrangeTargetOccluded, OrangeTargetUnstable
 
             camera, start, model, pose, reference = self.alignment_pose()
             try:
-                target = first_target if first_target is not None else self.observe(camera, allow_coarse=True)
-            except OrangeTargetUnstable:
+                target = (first_target if first_target is not None
+                          else self.observe(camera, allow_coarse=True, verify_center=True,
+                                            clear_area=self.xy_progress.clear_area))
+                if not target.reliable_center:
+                    raise OrangeTargetOccluded(target)
+            except (OrangeTargetOccluded, OrangeTargetUnstable) as exc:
                 if self.wrist_move is not None:
                     self.app.client.log.append(f'[Wrist XY #{self.wrist_move.number}] After-move centroid unstable.')
                 if self.observation_retries >= cfg.WRIST_XY_SETTLE_RETRIES:
                     raise
                 self.observation_retries += 1
                 self.expected = start
-                self.message.set('Waiting for the orange center to settle before the next XY move.')
+                self.message.set(f'Waiting for the orange center before the next XY move. {exc}')
                 self.pending = self.after(cfg.WRIST_SETTLE_MS, self.step)
                 return
             self.observation_retries = 0
@@ -1579,11 +1854,10 @@ class WristServo(ttk.LabelFrame):
             center = target.center
             pickup = self.pickup_centroid
             error = math.dist(center, pickup)
-            best = self.best_xy_error
             candidate = self.xy_confirmation_error
             probe_center = self.s1_confirmation_center
             self.app.client.log.append(f'[Wrist XY] Error {error:.1f} px at PWM {start} µs. '
-                                       f'Center ({center[0]:.1f}, {center[1]:.1f}) px.')
+                                       f'Center ({center[0]:.1f}, {center[1]:.1f}) px. {target.center_status()}')
             self.check_alignment_visibility(target)
             if probe_center is not None:
                 drift = math.dist(probe_center, center)
@@ -1593,21 +1867,27 @@ class WristServo(ttk.LabelFrame):
                     raise ValueError(f'Orange center shifted {drift:.1f} px while holding after the S1 probe.')
                 self.s1_confirmation_center = None
             if candidate is not None and error > candidate + cfg.PICKUP_CENTER_JITTER_PX:
-                raise ValueError(f'XY error drifted from {candidate:.1f} to {error:.1f} px while holding position.')
-            if best is not None and error > best + cfg.PICKUP_CENTER_JITTER_PX:
-                if candidate is None and probe_center is None:
-                    self.xy_confirmation_error = error
+                if error - candidate >= cfg.WRIST_XY_STOP_INCREASE_PX:
+                    raise ValueError(f'XY error drifted from {candidate:.1f} to {error:.1f} px while holding position.')
+                self.xy_confirmation_error = None
+                candidate = None
+            progress = self.xy_progress
+            if not target.clipped:
+                progress.update_area(target)
+                action = progress.update_error(error)
+                self.app.client.log.append(f'[Wrist XY] {progress.status()} | {action.value}.')
+                if action == WristErrorAction.STOP:
+                    raise ValueError(f'XY stopped after a wrist error increase. {progress.status()}')
+                if action == WristErrorAction.CONFIRM:
                     self.expected = start
-                    message = f'XY error rose from {best:.1f} to {error:.1f} px. Holding for a second reading.'
-                    self.app.client.log.append(f'[Wrist XY] {message}')
-                    self.message.set(message)
+                    self.message.set('XY error rose. Holding for a second reading.')
                     self.schedule_settled_step(cfg.WRIST_XY_CONFIRM_MS)
                     return
-                raise ValueError(f'XY error grew from {best:.1f} to {error:.1f} px. See Serial log for the last move.')
-            tolerance = cfg.WRIST_XY_ALIGNMENT_PX
-            near_tolerance = error <= tolerance + cfg.PICKUP_CENTER_JITTER_PX
+            tolerance = self.xy_tolerance()
+            # Keep the same fine-correction band and post-S1 confirmation checks at both heights.
+            near_fine_tolerance = error <= cfg.WRIST_LOWER_XY_ALIGNMENT_PX + cfg.PICKUP_CENTER_JITTER_PX
             if (self.backlash is not None and self.confirm_backlash_probe(target, model)
-                    and not target.clipped and not near_tolerance):
+                    and not target.clipped and not near_fine_tolerance):
                 self.s1_confirmation_center = center
                 self.expected = start
                 self.message.set('Checking the orange center after S1 movement.')
@@ -1618,18 +1898,17 @@ class WristServo(ttk.LabelFrame):
                     self.stop('Orange patch is centered. Show the whole handle for final XY alignment.')
                     return
                 if candidate is not None and candidate <= tolerance:
-                    self.stop(f'XY alignment complete within {error:.1f} px.')
+                    self.finish_alignment(f'XY alignment complete within {error:.1f} px.')
                     return
             # Check readings just outside tolerance before making a small correction.
-            if not target.clipped and near_tolerance and (candidate is None or error <= tolerance):
+            if (not target.clipped and (near_fine_tolerance or error <= tolerance)
+                    and (candidate is None or error <= tolerance)):
                 self.xy_confirmation_error = error
                 self.expected = start
                 self.message.set('Checking that XY alignment holds.')
                 self.schedule_settled_step(cfg.WRIST_XY_CONFIRM_MS)
                 return
             self.xy_confirmation_error = None
-            if not target.clipped:
-                self.best_xy_error = error if best is None else min(best, error)
             if self.remaining == 1 or self.travel_left <= 1e-8:
                 if not target.clipped:
                     self.stop(f'XY step or travel limit reached with {error:.1f} px remaining '
@@ -1637,19 +1916,19 @@ class WristServo(ttk.LabelFrame):
                 else:
                     self.stop('Coarse step limit reached before the entire orange handle was visible.')
                 return
-            step = min(self.step_mm(), self.travel_left)
+            step = min(self.step_mm() * progress.step_scale, self.travel_left)
             if target.clipped:
                 step = min(step, cfg.WRIST_COARSE_STEP_MM)
             mapping = self.mapping_at(pose.tcp[:2], model)
             pixel_error = (pickup[0] - center[0], pickup[1] - center[1])
             wrist_delta = pixel_error @ mapping
-            delta = 0.5 * wrist_delta
+            delta = 0.5 * progress.step_scale * wrist_delta
             unbounded_mm = math.hypot(*delta)
             if unbounded_mm <= 1e-8:
-                raise ValueError('XY precision limit reached. The taught mapping gives no measurable correction.')
+                raise XYPrecisionLimit('XY precision limit reached. The taught mapping gives no measurable correction.')
             delta *= min(1.0, step / unbounded_mm)
             requested_mm = math.hypot(*delta)
-            fine = not target.clipped and (near_tolerance or unbounded_mm <= cfg.WRIST_XY_FINE_MOVE_MM)
+            fine = not target.clipped and (near_fine_tolerance or unbounded_mm <= cfg.WRIST_XY_FINE_MOVE_MM)
             # Fine moves may use up to the full undamped correction, but still respect Step.
             fine_limit = min(step, 2.0 * requested_mm) if fine else None
             x, y = pose.tcp[:2] + delta
@@ -1668,8 +1947,8 @@ class WristServo(ttk.LabelFrame):
             if fine:
                 end = self.fine_xy_target(start, end, model, pose, reference, pixel_error, mapping, fine_limit)
                 if end is None:
-                    raise ValueError(f'XY precision limit reached at {error:.1f} px. '
-                                     f'No safe PWM step improves the estimate within {fine_limit:.3f} mm.')
+                    raise XYPrecisionLimit(f'XY precision limit reached at {error:.1f} px. '
+                                           f'No safe PWM step improves the estimate within {fine_limit:.3f} mm.')
             direction = S1Direction.from_move(start, end)
             if not fine and direction != S1Direction.UNKNOWN and self.backlash is None and not target.clipped:
                 reach_only = self.reach_only_target(start, model, pose, reference, delta, mapping)
@@ -1690,16 +1969,31 @@ class WristServo(ttk.LabelFrame):
             self.message.set(f'{stage}, {error:.1f} px from pickup point.')
         except (ImportError, ValueError) as exc:
             self.app.client.log.append(f'[Wrist XY] {exc}')
+            if (isinstance(exc, XYPrecisionLimit) and self.pick_lift.phase == PickPhase.LOWER_ALIGN
+                    and first_target is not None and not target.clipped
+                    and error <= motion_config.PICK_LIFT_LOWER_PRECISION_PX):
+                try:
+                    self.finish_alignment(f'Accepted stable precision limit at {error:.1f} px.')
+                except ValueError as transition_error:
+                    self.stop(str(transition_error))
+                return
             self.stop(str(exc))
 
     def motion_event(self, stage):
+        if self.pick_lift.active and self.pick_lift.sync_event(stage):
+            return
         if (not self.remaining and self.wrist_jog is None) or stage == 'moving':
             return
         if stage == 'done':
             callback = self.approach_step if self.approach is not None else self.step
             if self.wrist_jog is not None:
                 callback = self.continue_wrist_jog
-            delay_ms = cfg.APPROACH_SETTLE_MS if self.approach is not None else cfg.WRIST_SETTLE_MS
+            if self.approach is not None:
+                delay_ms = cfg.APPROACH_SETTLE_MS
+            elif self.wrist_jog is not None:
+                delay_ms = cfg.WRIST_SETTLE_MS
+            else:
+                delay_ms = cfg.WRIST_XY_POST_SYNC_SETTLE_MS
             if self.wrist_move is not None:
                 if self.wrist_move.done_at is not None:
                     return

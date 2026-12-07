@@ -65,6 +65,10 @@ class JointControlApp:
     def motion_locked(self):
         return False
 
+    @property
+    def manual_motion_locked(self):
+        return self.motion_locked
+
     def reload_calibration(self):
         self.calibration_load_error = None
         try:
@@ -144,7 +148,7 @@ class JointControlApp:
         return None
 
     def update_motion_controls(self):
-        enabled = self.ready and not self.motion_locked
+        enabled = self.ready and not self.manual_motion_locked
         state = 'normal' if enabled else 'disabled'
         for button in (self.hold, self.stop):
             button.config(state='normal' if self.ready else 'disabled')
@@ -158,7 +162,7 @@ class JointControlApp:
 
     def send_joint(self, command, i, pulse=None):
         if self.motion_locked:
-            return
+            return False
         sent = command(i) if pulse is None else command(i, pulse)
         if sent:
             row = self.rows[i]
@@ -167,6 +171,7 @@ class JointControlApp:
             row['holding'] = False
             self.update_output(i)
             self.on_view_changed()
+        return sent
 
     def control(self, *, hold):
         self.clear_pending()
@@ -252,7 +257,7 @@ class JointControlApp:
         row = self.rows[i]
         calibration = self.valid_calibration(i)
         row['angle_calibration'] = calibration
-        row['units'].config(state='normal' if calibration and self.ready and not self.motion_locked else 'disabled')
+        row['units'].config(state='normal' if calibration and self.ready and not self.manual_motion_locked else 'disabled')
         pulse = row['pulse']
         if row['busy'] or row['awaiting']:
             output = 'Moving / pending'
@@ -324,7 +329,7 @@ class JointControlApp:
     def slide(self,i,v):
         r=self.rows[i]
         r['text'].set(str(float(v)) if r['degrees'] else str(round(float(v))))
-        if r['enabled'] and self.live.get() and self.ready and r['job'] is None:
+        if r['enabled'] and self.live.get() and self.ready and not self.manual_motion_locked and r['job'] is None:
             r['job']=self.root.after(100,lambda:self.flush(i))
 
     def flush(self,i):

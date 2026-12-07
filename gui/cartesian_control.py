@@ -98,10 +98,11 @@ class CartesianControl(ttk.LabelFrame):
 
     def refresh(self):
         self.current_pose = None
-        available = self.app.ready and not self.app.motion_locked
+        available = self.app.ready and not self.app.manual_motion_locked
         self.calculate_button.config(state='normal' if available else 'disabled')
         start = self.settled_pwm()
-        can_move = self.solution and start is not None and start == self.preview_start and self.app.sync_supported
+        can_move = (available and self.solution and start is not None
+                    and start == self.preview_start and self.app.sync_supported)
         self.move_button.config(state='normal' if can_move else 'disabled')
         if start is None:
             if not self.app.ready:
@@ -122,7 +123,7 @@ class CartesianControl(ttk.LabelFrame):
             *pose.tcp, pose.pitch_deg, pose.roll_deg))
 
     def calculate(self, _event=None):
-        if not self.app.ready or self.app.motion_locked:
+        if not self.app.ready or self.app.manual_motion_locked:
             return
         self.solution = None
         self.preview_start = None

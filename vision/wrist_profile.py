@@ -12,6 +12,7 @@ from config.vision_config import PICKUP_COARSE_MIN_PIXELS, PICKUP_MIN_RADIUS_PX,
 
 PROFILE_PATH = Path(__file__).resolve().parents[1] / "config" / "wrist_profile.json"
 COLOR_PATH = PROFILE_PATH.with_name("wrist_color.json")
+TEACH_MASK_SIZE = 16
 
 
 @dataclass(frozen=True)
@@ -47,11 +48,21 @@ def wrist_kinematics_signature():
 
 
 @dataclass(frozen=True)
+class WristTeachView:
+    area: int
+    size: tuple[int, int]
+    mask_rows: tuple[int, ...]
+    centroid_minus_rim: tuple[float, float] | None = None
+    occluded: bool = False
+
+
+@dataclass(frozen=True)
 class WristAlignment:
     hover: HoverPose
     mapping: tuple[tuple[float, float], tuple[float, float]]
     pickup_centroid: tuple[float, float] | None = None
     kinematics_signature: str | None = field(default_factory=wrist_kinematics_signature)
+    teach_view: WristTeachView | None = None
 
     @property
     def matches_kinematics(self):
@@ -104,7 +115,26 @@ def read_alignment(saved, frame_size):
     signature = saved.get("kinematics_signature")
     if signature is not None and not isinstance(signature, str):
         raise ValueError("Invalid wrist kinematics signature.")
-    return WristAlignment(HoverPose(tcp, pitch, roll), (first, second), centroid, signature)
+    view = saved.get("teach_view")
+    if view is not None:
+        width, height = size = finite_numbers(view["size"], 2)
+        area = view["area"]
+        rows = tuple(view["mask_rows"])
+        if (not all(type(value) is int for value in (area, width, height))
+                or not 0 < area <= width * height or not 0 < width <= frame_size[0]
+                or not 0 < height <= frame_size[1] or len(rows) != TEACH_MASK_SIZE or not any(rows)
+                or any(type(row) is not int or not 0 <= row < 1 << TEACH_MASK_SIZE for row in rows)):
+            raise ValueError("Invalid taught wrist silhouette.")
+        bias = view.get("centroid_minus_rim")
+        if bias is not None:
+            bias = finite_numbers(bias, 2)
+            if abs(bias[0]) > width or abs(bias[1]) > height:
+                raise ValueError("Invalid taught wrist center offset.")
+        occluded = view.get("occluded", False)
+        if type(occluded) is not bool:
+            raise ValueError("Invalid taught wrist occlusion flag.")
+        view = WristTeachView(area, size, rows, bias, occluded)
+    return WristAlignment(HoverPose(tcp, pitch, roll), (first, second), centroid, signature, view)
 
 
 def load_wrist_profile(path=PROFILE_PATH):

@@ -19,7 +19,7 @@ from vision.markers import board_tags_only, create_detector, detect_tags
 from vision.overhead_pickup import (ApproachObservation, approach_correction, empirical_hover_tag_height_mm,
                                     estimate_tcp_from_tag_ray, grip_point_from_arm_plane, observe_approach, observe_overhead_piece,
                                     tag_to_tcp_distance_mm)
-from vision.pickup import (OrangeTargetUnavailable, WristCentroidWindow, coarse_orange_centers, coarse_orange_patches,
+from vision.pickup import (OrangeTargetOccluded, OrangeTargetUnavailable, WristCentroidWindow, coarse_orange_centers, coarse_orange_patches,
                            colored_pieces, largest_orange_component, orange_centers, orange_mask, orange_rims,
                            sample_wrist_color, stable_orange_center, wrist_orange_mask, wrist_xy_mask)
 from vision.rim_depth import RimDepthCheck
@@ -371,6 +371,79 @@ class VisionTests(unittest.TestCase):
         self.assertAlmostEqual(component.center[0], (100 * 8.5 + 50 * 18.5) / 150)
         self.assertAlmostEqual(component.center[1], (100 * 14.5 + 50 * 12.0) / 150)
         self.assertEqual(largest_orange_component(mask, 160)[1], 0)
+
+    def test_wrist_recovers_an_internal_cut_without_bias_from_the_remaining_centroid(self):
+        center = (190, 150)
+        for axes, rotation in (((63, 63), 0), ((66, 58), 12), ((77, 58), -28)):
+            with self.subTest(axes=axes, rotation=rotation):
+                mask = np.zeros((300, 400), np.uint8)
+                cv2.ellipse(mask, center, axes, rotation, 0, 360, 255, -1)
+                clear, _ = largest_orange_component(mask, 200, verify_center=True)
+                self.assertFalse(clear.occluded)
+                mask[:, 213:] = 0
+                raw, _ = largest_orange_component(mask, 200)
+                self.assertAlmostEqual(raw.area / clear.area, 0.71, delta=0.03)
+                self.assertGreater(distance(raw.center, center), 12)
+                fitted, count = largest_orange_component(mask, 200, verify_center=True, clear_area=clear.area)
+                self.assertFalse(fitted.clipped)
+                self.assertTrue(fitted.occluded)
+                self.assertEqual(fitted.center_quality, 'rim fit')
+                self.assertLess(distance(fitted.center, center), 1.5)
+                window = WristCentroidWindow()
+                for _ in range(cfg.PICKUP_MIN_STABLE_FRAMES):
+                    window.add(fitted, count)
+                self.assertEqual(window.stable_center(), fitted.center)
+
+    def test_wrist_rejects_a_stable_fragment_with_too_little_arc(self):
+        mask = np.zeros((300, 400), np.uint8)
+        cv2.ellipse(mask, (190, 150), (66, 58), 12, 0, 360, 255, -1)
+        clear_area = cv2.countNonZero(mask)
+        mask[:, 175:] = 0
+        patch, count = largest_orange_component(mask, 200, verify_center=True, clear_area=clear_area)
+        self.assertTrue(patch.occluded)
+        self.assertFalse(patch.reliable_center)
+        history = WristCentroidWindow()
+        for _ in range(cfg.PICKUP_SAMPLE_FRAMES):
+            history.add(patch, count)
+        with self.assertRaises(OrangeTargetOccluded):
+            history.stable_center()
+
+    def test_taught_occlusion_matches_the_visible_silhouette_instead_of_the_clear_area(self):
+        full = np.zeros((300, 400), np.uint8)
+        cv2.ellipse(full, (190, 150), (63, 61), 0, 0, 360, 255, -1)
+        taught_mask = full.copy()
+        taught_mask[:, 229:] = 0
+        history = WristCentroidWindow()
+        for _ in range(cfg.PICKUP_MIN_STABLE_FRAMES):
+            history.add(*largest_orange_component(taught_mask, 200, collect_teach_view=True))
+        pickup = history.stable_center()
+        view = history.stable_teach_view()
+        self.assertAlmostEqual(view.area, 10583, delta=30)
+        self.assertAlmostEqual(view.centroid_minus_rim[0], -8, delta=1)
+        live_mask = full.copy()
+        live_mask[:, 228:] = 0
+        raw, _ = largest_orange_component(live_mask, 200)
+        self.assertAlmostEqual(raw.area, 10400, delta=60)
+        legacy, _ = largest_orange_component(live_mask, 200, verify_center=True, clear_area=12252, pickup=pickup)
+        self.assertFalse(legacy.reliable_center)
+
+        matched, _ = largest_orange_component(live_mask, 200, verify_center=True, clear_area=12252,
+                                              pickup=pickup, teach_view=view)
+        self.assertEqual(matched.center_quality, 'Teach-view centroid')
+        self.assertEqual(matched.center, raw.center)
+        self.assertLess(distance(matched.center, pickup), 1)
+
+        visible_elsewhere = np.roll(full, 42, axis=1)
+        corrected, _ = largest_orange_component(visible_elsewhere, 200, verify_center=True,
+                                                pickup=pickup, teach_view=view)
+        self.assertEqual(corrected.center_quality, 'calibrated rim')
+        self.assertAlmostEqual(corrected.center[0] - pickup[0], 42, delta=1)
+
+        too_much = full.copy()
+        too_much[:, 177:] = 0
+        rejected, _ = largest_orange_component(too_much, 200, verify_center=True, clear_area=12252,
+                                               pickup=pickup, teach_view=view)
+        self.assertFalse(rejected.reliable_center)
 
     def test_wrist_centroid_tracks_rotated_x_and_o_bodies_without_rim_detection(self):
         center = (120, 90)

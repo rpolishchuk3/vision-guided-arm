@@ -48,6 +48,15 @@ class App(JointControlApp):
     def motion_locked(self):
         return self.parking or self.syncing
 
+    @property
+    def pick_lift_active(self):
+        wrist = getattr(self, 'wrist', None)
+        return wrist is not None and wrist.pick_lift.active
+
+    @property
+    def manual_motion_locked(self):
+        return self.motion_locked or self.pick_lift_active
+
     def on_disconnected(self):
         self.await_pose = False
         self.parking = False
@@ -62,12 +71,18 @@ class App(JointControlApp):
             self.wrist.forget_s1_direction()
             if kind == 'state':
                 self.wrist.stop('Wrist motion stopped because PWM was disabled.')
+        elif self.pick_lift_active and kind in ('error', 'hello'):
+            self.wrist.stop(event['message'] if kind == 'error' else 'The controller restarted.')
         super().on_event(event)
+        if kind == 'state' and self.pick_lift_active and int(event['motor']) == GRIPPER_MOTOR:
+            self.wrist.pick_lift.gripper_event(event)
 
-    def send_joint(self, command, i, pulse=None):
+    def send_joint(self, command, i, pulse=None, *, pick=False):
+        if self.pick_lift_active and not pick:
+            return False
         if not self.motion_locked and (i == 1 or pulse is None):
             self.wrist.forget_s1_direction()
-        super().send_joint(command, i, pulse)
+        return super().send_joint(command, i, pulse)
 
     def on_robot_event(self, event):
         kind = event['type']
@@ -90,7 +105,7 @@ class App(JointControlApp):
             self.status.set('Commanded pose copied to clipboard (not measured angles).')
 
     def on_view_changed(self):
-        enabled = self.ready and not self.motion_locked
+        enabled = self.ready and not self.manual_motion_locked
         self.park_button.config(state='normal' if enabled and self.park_supported else 'disabled')
         self.copy.config(state='normal' if enabled else 'disabled')
         self.cartesian.refresh()
@@ -100,7 +115,7 @@ class App(JointControlApp):
         self.update_motion_controls()
 
     def park(self):
-        if not self.park_supported or self.motion_locked:
+        if not self.park_supported or self.manual_motion_locked:
             return
         try:
             target = verified_park_pose(self.client.park_pose)
@@ -166,9 +181,9 @@ class App(JointControlApp):
                     message = 'Parking blocked by PWM limits for motors: ' + joints
             self.status.set(message)
 
-    def move_cartesian(self, start, target, *, wrist=False):
-        if self.motion_locked or not self.sync_supported:
-            return
+    def move_cartesian(self, start, target, *, wrist=False, pick=False):
+        if self.motion_locked or not self.sync_supported or (self.pick_lift_active and not pick):
+            return False
         self.clear_pending()
         self.await_pose = False
         if self.client.move_group(start, target):
@@ -177,6 +192,8 @@ class App(JointControlApp):
             self.syncing = True
             self.update_motion_controls()
             self.status.set('Requesting synchronized Cartesian motion...')
+            return True
+        return False
 
     def sync_event(self, stage, motors):
         if stage == 'moving':
@@ -210,13 +227,19 @@ class App(JointControlApp):
     def control(self, *, hold):
         if not hold:
             self.wrist.forget_s1_direction()
-        self.wrist.stop('Alignment cancelled.')
+        if self.pick_lift_active:
+            self.wrist.stop('Cancelled by the operator.', hold_for_pick=False)
+        else:
+            self.wrist.stop('Alignment cancelled.')
         super().control(hold=hold)
 
     def close(self):
-        if (self.wrist.remaining or self.wrist.wrist_jog is not None) and self.syncing:
-            self.client.hold()
-        self.wrist.stop('Alignment cancelled.')
+        if self.pick_lift_active:
+            self.control(hold=True)
+        else:
+            if (self.wrist.remaining or self.wrist.wrist_jog is not None) and self.syncing:
+                self.client.hold()
+            self.wrist.stop('Alignment cancelled.')
         self.wrist.close_preview()
         super().close()
 

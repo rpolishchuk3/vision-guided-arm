@@ -1,4 +1,5 @@
 from collections import deque
+from dataclasses import replace
 import json
 import math
 from pathlib import Path
@@ -12,13 +13,16 @@ import numpy as np
 
 from gui.wrist_preview import WristPreview
 from gui.robot_control import App
-from gui.wrist_servo import OverheadRun, S1Direction, TICKS_PER_US, WristAcquisition, WristServo, pwm_ticks
+from gui.pick_lift import PickLift, PickPhase
+from gui.wrist_servo import (OverheadRun, S1Direction, TICKS_PER_US, WristAcquisition, WristErrorAction,
+                             WristProgress, WristServo, pwm_ticks)
 from config.vision_config import (APPROACH_SETTLE_MS, APPROACH_TAG_RETRIES, PICKUP_COARSE_MIN_PIXELS,
                                   PICKUP_SAMPLE_FRAMES, WRIST_SETTLE_DISCARD_FRAMES, WRIST_SETTLE_MS,
-                                  WRIST_XY_CONFIRM_MS, WRIST_XY_SETTLE_RETRIES)
+                                  WRIST_XY_CONFIRM_MS, WRIST_XY_SETTLE_RETRIES, WRIST_XY_SETTLE_WINDOWS)
 from robot.pick_place import offline_kinematics
 from vision.overhead_pickup import ApproachObservation, GripperTagUnavailable, OverheadPiece
-from vision.pickup import OrangeComponent, OrangeTargetUnavailable, OrangeTargetUnstable, WristCentroidWindow
+from vision.pickup import (OrangeComponent, OrangeTargetOccluded, OrangeTargetUnavailable, OrangeTargetUnstable,
+                           WristCentroidWindow, largest_orange_component, wrist_xy_mask)
 from vision.viewer import FrameSource
 from vision.wrist_profile import (HoverPose, WristAlignment, WristColor, WristProfile, load_wrist_color,
                                   load_wrist_profile, save_wrist_color, save_wrist_profile)
@@ -30,7 +34,10 @@ def handle(center, *, clipped=False):
 
 def make_servo():
     servo = object.__new__(WristServo)
+    servo.pick_lift = PickLift(servo)
     servo.height_mode = 'Hover'
+    servo.teach_view = None
+    servo.xy_progress = WristProgress()
     servo.saved_profile = None
     servo.xy_reference = None
     servo.s1_direction = S1Direction.UNKNOWN
@@ -155,10 +162,12 @@ class WristServoTests(unittest.TestCase):
         servo = make_servo()
         hover = HoverPose((150.0, 0.0, 55.0), -90.0, 0.0)
         overhead = Mock()
-        servo.approach = OverheadRun(Mock(), "O", (1, 1), hover, overhead)
+        servo.approach = OverheadRun(Mock(), "O", (1, 1), hover, overhead, handoff_reference=(100, 100))
         servo.reference = hover
         servo.expected = None
-        servo.pose = Mock(return_value=((1500,) * 5, Mock(), hover))
+        model = Mock()
+        model.pwm_to_angles.return_value = (0,) * 5
+        servo.pose = Mock(return_value=((1500,) * 5, model, hover))
         wrist_capture = Mock()
         servo.capture = wrist_capture
         servo.camera_index = Mock(return_value=1)
@@ -167,11 +176,11 @@ class WristServoTests(unittest.TestCase):
         servo.observe = Mock(return_value=wrist_target)
         servo.settled_step = Mock()
         with patch("vision.overhead_pickup.observe_overhead_piece", return_value=(Mock(), (155.0, 0.0))), patch(
-            "vision.overhead_pickup.observe_approach"
+            "vision.overhead_pickup.observe_approach", side_effect=GripperTagUnavailable()
         ) as estimate:
             servo.approach_step()
 
-        estimate.assert_not_called()
+        estimate.assert_called_once()
         overhead.close.assert_called_once()
         wrist_capture.close.assert_not_called()
         self.assertIsNone(servo.approach)
@@ -197,7 +206,7 @@ class WristServoTests(unittest.TestCase):
         servo.frame_size = None
         servo.camera_index = Mock(return_value=0)
         servo.observe_wrist_acquisition = Mock(return_value=WristAcquisition('Orange target not detected.'))
-        servo.try_wrist_handoff = Mock(side_effect=AssertionError('Approach XY does not hand off'))
+        servo.settled_step = Mock(side_effect=AssertionError('Approach XY does not hand off'))
         servo.app.rows = {6: {'pulse': 1100}}
         servo.overhead_entry = Mock()
         servo.overhead_entry.get.return_value = '300'
@@ -249,7 +258,7 @@ class WristServoTests(unittest.TestCase):
     def test_approach_xy_holds_for_wrist_then_stops_at_hover_despite_overhead_error(self):
         servo = make_servo()
         servo.mapping = servo.reference = None
-        servo.try_wrist_handoff = Mock(side_effect=AssertionError('Do not start Align XY'))
+        servo.settled_step = Mock(side_effect=AssertionError('Do not start Align XY'))
         servo.app.rows = {6: {'pulse': 1100}}
         model = Mock(lateral_mm=10.3)
         model.pwm_to_angles.return_value = (0,) * 5
@@ -293,15 +302,21 @@ class WristServoTests(unittest.TestCase):
         with (patch('gui.wrist_servo.load_wrist_color', return_value=None),
               patch('vision.pickup.largest_orange_component', return_value=(component, 1))):
             detection = servo.observe_wrist_acquisition(0)
-        self.assertIsNone(detection.component)
+        self.assertIsNone(detection.error_to((100, 100)))
         self.assertIn('clipped', detection.status)
 
     def test_approach_xy_does_not_confirm_an_ambiguous_piece_type(self):
         servo = make_servo()
         origin = HoverPose((139, 0, 60), -75, -88.4)
-        servo.approach = OverheadRun(Mock(), 'X', (1, 1), origin, Mock(), empirical=True,
-                                    piece_count=2, same_kind_count=2)
+        target = OverheadPiece('X', (139.0, 0.0), (1, 1), 100.0)
+        other = OverheadPiece('X', (139.0, 58.0), (1, 0), 100.0)
+        servo.approach = OverheadRun(Mock(), 'X', (1, 1), origin, Mock(), empirical=True, locked_piece=target)
         detection = WristAcquisition('stable handle, 1,000 px', handle((80, 90)), 'X')
+        servo.approach.update_piece_counts([target, other])
+        self.assertTrue(servo.finish_or_hold_for_wrist((1500,) * 5, detection))
+        self.assertIn('confirm additional overhead candidates', servo.message.set.call_args.args[0])
+        servo.approach.update_piece_counts([target, other])
+        servo.approach.update_piece_counts([target])
         self.assertFalse(servo.finish_or_hold_for_wrist((1500,) * 5, detection))
         self.assertIn('selected cell cannot be identified', servo.approach.wrist_status)
 
@@ -312,7 +327,7 @@ class WristServoTests(unittest.TestCase):
         outside = HoverPose((81, -17, 60), -75, -88.4)
         inside = HoverPose((81, -13, 60), -75, -88.4)
         source = Mock()
-        servo.approach = OverheadRun(Mock(), 'X', (2, 1), outside, source)
+        servo.approach = OverheadRun(Mock(), 'X', (2, 1), outside, source, handoff_reference=(320, 290))
         servo.reference = hover
         model = Mock()
         model.pwm_to_angles.return_value = (0.0,) * 5
@@ -327,7 +342,7 @@ class WristServoTests(unittest.TestCase):
         observation = ApproachObservation((81, 0), (81, -17), 60)
         with (patch('vision.overhead_pickup.observe_overhead_piece', return_value=(Mock(), (81, 0))),
               patch('vision.overhead_pickup.observe_approach',
-                    side_effect=(GripperTagUnavailable(), observation)) as observe_overhead):
+                    side_effect=(GripperTagUnavailable(), observation, GripperTagUnavailable())) as observe_overhead):
             servo.approach_step()
             servo.move_xy.assert_not_called()
             servo.after.assert_called_once_with(APPROACH_SETTLE_MS, servo.approach_step)
@@ -336,9 +351,9 @@ class WristServoTests(unittest.TestCase):
             servo.move_xy.assert_called_once()
             self.assertEqual(observe_overhead.call_args.kwargs['expected_z'], 60.0)
             self.assertEqual(servo.approach.tag_retries, 0)
-            servo.observe.assert_not_called()
+            self.assertEqual(servo.observe.call_count, 2)
             servo.settled_step.assert_not_called()
-            servo.pose.return_value = (servo.expected, Mock(), inside)
+            servo.pose.return_value = (servo.expected, model, inside)
             servo.approach_step()
         source.close.assert_called_once()
         servo.settled_step.assert_called_once_with(first_target=target)
@@ -360,6 +375,7 @@ class WristServoTests(unittest.TestCase):
         servo.camera_index = Mock(return_value=0)
         servo.taught_camera = 0
         servo.move_xy = Mock()
+        servo.observe = Mock(side_effect=OrangeTargetUnavailable('Waiting for the centroid'))
 
         with patch('vision.overhead_pickup.observe_overhead_piece', return_value=(Mock(), None)):
             for _ in range(APPROACH_TAG_RETRIES + 1):
@@ -371,10 +387,67 @@ class WristServoTests(unittest.TestCase):
         source.close.assert_called_once()
         self.assertIn('Tag 4 could not be decoded after waiting', servo.message.set.call_args.args[0])
 
+    def test_approach_and_align_uses_the_configured_wrist_handoff_threshold(self):
+        servo = make_servo()
+        hover = HoverPose((139, 0, 60), -75, -88.4)
+        servo.approach = OverheadRun(Mock(), 'X', (1, 1), hover, Mock(), handoff_reference=(100, 100))
+        servo.reference = hover
+        servo.remaining = 16
+        servo.camera_index = Mock(return_value=0)
+        servo.taught_camera = 0
+        servo.settled_step = Mock()
+        start = (1500,) * 5
+        model = Mock()
+        model.pwm_to_angles.return_value = (0,) * 5
+        servo.pose = Mock(return_value=(start, model, hover))
+        servo.move_xy = Mock(return_value=start)
+        near = handle((180, 100))
+        servo.observe = Mock(side_effect=(handle((195, 100)), near))
+        observation = ApproachObservation((139, 0), (139, -12), 60)
+        with (patch('gui.wrist_servo.cfg.APPROACH_HANDOFF_MAX_ERROR_PX', 85),
+              patch('vision.overhead_pickup.observe_overhead_piece', return_value=(Mock(), (139, 0))),
+              patch('vision.overhead_pickup.observe_approach', return_value=observation)):
+            servo.approach_step()
+            servo.move_xy.assert_called_once()
+            servo.settled_step.assert_not_called()
+            self.assertIn('Wrist error: 95.0 px', servo.message.set.call_args.args[0])
+            self.assertIn('Overhead error: 12.0 mm', servo.message.set.call_args.args[0])
+            servo.approach_step()
+
+        servo.move_xy.assert_called_once()
+        servo.settled_step.assert_called_once_with(first_target=near)
+
+    def test_handoff_hold_ignores_a_transient_increase_in_wrist_error(self):
+        servo = make_servo()
+        origin = HoverPose((139, 0, 60), -75, -88.4)
+        servo.approach = OverheadRun(Mock(), 'X', (1, 1), origin, Mock(), empirical=True,
+                                    handoff_reference=(100, 100))
+        start = (1500,) * 5
+        for error, holds in ((130, False), (137, True), (132, False)):
+            with self.subTest(error=error):
+                detection = WristAcquisition('stable', handle((100 + error, 100)), 'X')
+                self.assertEqual(servo.finish_or_hold_for_wrist(start, detection, origin), holds)
+        servo.after.assert_called_once_with(APPROACH_SETTLE_MS, servo.approach_step)
+        self.assertFalse(servo.approach.progress.confirming)
+        self.assertEqual(servo.approach.progress.error_px, 130)
+
+    def test_handoff_stops_immediately_when_a_tracked_handle_disappears(self):
+        servo = make_servo()
+        origin = HoverPose((139, 0, 60), -75, -88.4)
+        servo.approach = OverheadRun(Mock(), 'X', (1, 1), origin, Mock(), empirical=True,
+                                    handoff_reference=(100, 100), progress=WristProgress(error_px=130))
+        servo.remaining = 16
+        start = (1500,) * 5
+        self.assertTrue(servo.finish_or_hold_for_wrist(start, WristAcquisition('Handle not visible.'), origin))
+        self.assertIsNone(servo.approach)
+        self.assertIn('Wrist target lost', servo.message.set.call_args.args[0])
+        servo.app.move_cartesian.assert_not_called()
+        servo.after.assert_not_called()
+
     def test_an_orange_at_old_cell_cannot_trigger_handoff_for_neighbor(self):
         servo = make_servo()
         old_hover = HoverPose((81, -58, 60), -75, -88.4)
-        servo.approach = OverheadRun(Mock(), 'X', (2, 1), old_hover, Mock())
+        servo.approach = OverheadRun(Mock(), 'X', (2, 1), old_hover, Mock(), handoff_reference=(320, 290))
         servo.reference = old_hover
         model = Mock()
         model.pwm_to_angles.return_value = (0.0,) * 5
@@ -388,7 +461,7 @@ class WristServoTests(unittest.TestCase):
         with (patch('vision.overhead_pickup.observe_overhead_piece', return_value=(Mock(), (81, 0))),
               patch('vision.overhead_pickup.observe_approach', return_value=observation)):
             servo.approach_step()
-        servo.observe.assert_not_called()
+        servo.observe.assert_called_once()
         servo.move_xy.assert_called_once()
         self.assertIn('Overhead approach', servo.message.set.call_args.args[0])
 
@@ -426,7 +499,7 @@ class WristServoTests(unittest.TestCase):
         servo = make_servo()
         hover = HoverPose((150.0, 0.0, 55.0), -90.0, 0.0)
         overhead = Mock()
-        servo.approach = OverheadRun(Mock(), "X", (1, 1), hover, overhead)
+        servo.approach = OverheadRun(Mock(), "X", (1, 1), hover, overhead, handoff_reference=(100, 100))
         servo.reference = hover
         servo.remaining = 10
         model = Mock()
@@ -446,28 +519,28 @@ class WristServoTests(unittest.TestCase):
         )
 
         with (patch("vision.overhead_pickup.observe_overhead_piece",
-                    side_effect=((camera, piece_xy), (camera, None))),
-              patch("vision.overhead_pickup.observe_approach", side_effect=observations)):
+                    side_effect=((camera, piece_xy), (camera, None), (camera, None), (camera, None))),
+              patch("vision.overhead_pickup.observe_approach", side_effect=(*observations, GripperTagUnavailable(),
+                                                                          GripperTagUnavailable()))):
             servo.approach_step()
             after_first_move = HoverPose((150.0, 4.0, 55.0), -90.0, 0.0)
             servo.pose.return_value = (servo.expected, model, after_first_move)
             servo.approach_step()
 
-        self.assertEqual(servo.approach.target, piece_xy)
-        self.assertEqual(servo.move_xy.call_count, 2)
-        self.assertAlmostEqual(servo.move_xy.call_args.args[3], 7.6)
-        servo.settled_step.assert_not_called()
-        overhead.close.assert_not_called()
-        self.assertIn('Overhead approach', servo.message.set.call_args.args[0])
+            self.assertEqual(servo.approach.target, piece_xy)
+            self.assertEqual(servo.move_xy.call_count, 2)
+            self.assertAlmostEqual(servo.move_xy.call_args.args[3], 7.6)
+            servo.settled_step.assert_not_called()
+            overhead.close.assert_not_called()
+            self.assertIn('Overhead approach', servo.message.set.call_args.args[0])
 
-        wrist_target = handle((120, 100), clipped=True)
-        servo.observe.side_effect = None
-        servo.observe.return_value = wrist_target
-        after_second_move = HoverPose((150.0, 7.6, 55.0), -90.0, 0.0)
-        servo.pose.return_value = (servo.expected, model, after_second_move)
-        overhead.read.reset_mock()
-        servo.approach_step()
-        overhead.read.assert_not_called()
+            wrist_target = handle((120, 100))
+            servo.observe.side_effect = (handle((120, 100), clipped=True), wrist_target)
+            after_second_move = HoverPose((150.0, 7.6, 55.0), -90.0, 0.0)
+            servo.pose.return_value = (servo.expected, model, after_second_move)
+            servo.approach_step()
+            servo.settled_step.assert_not_called()
+            servo.approach_step()
         overhead.close.assert_called_once()
         servo.settled_step.assert_called_once_with(first_target=wrist_target)
         self.assertIn('[Overhead] Saved X', servo.app.client.log[0])
@@ -647,15 +720,15 @@ class WristServoTests(unittest.TestCase):
 
                 servo.height_select.get.return_value = 'Hover'
                 servo.select_height(None)
-                for mode, alignment in (('Hover', hover), ('Lower', lower), ('Hover', hover)):
+                for mode, alignment, tolerance in (('Hover', hover, 10), ('Lower', lower, 4), ('Hover', hover, 10)):
                     with self.subTest(mode=mode):
                         servo.pose.return_value = (pwm, model, alignment.hover)
                         servo.app.cartesian.current_pose = alignment.hover
                         servo.observe.return_value = handle(alignment.pickup_centroid)
 
-                        self.assertEqual(servo.preview_reference(), (alignment.pickup_centroid, ''))
+                        self.assertEqual(servo.preview_reference(), (alignment.pickup_centroid, '', tolerance, None, None))
                         servo.start()
-                        for _ in range(5):
+                        for _ in range(2 * WRIST_XY_SETTLE_WINDOWS - 1):
                             servo.settled_step()
 
                         self.assertEqual(servo.height_mode, mode)
@@ -740,8 +813,8 @@ class WristServoTests(unittest.TestCase):
         cv2.circle(frame, (90, 70), 24, (0, 140, 255), -1)
         preview.source.read.side_effect = lambda: frame.copy()
         row = {'pulse': 1400, 'busy': False, 'awaiting': False, 'job': None}
-        preview.panel = SimpleNamespace(camera_index=lambda: 1, z_rim_radius=Mock(return_value=24.0), pickup_centroid=(90, 70),
-                                        preview_reference=lambda: ((90, 70), ''),
+        preview.panel = SimpleNamespace(camera_index=lambda: 1, z_rim_radius=Mock(return_value=24.0),
+                                        preview_reference=Mock(return_value=((97, 70), '', 10, None, None)),
                                         coarse_min_pixels=200, validate_wrist_frame=Mock(),
                                         app=SimpleNamespace(rows={1: row}, motion_locked=False))
         preview.frames = deque(maxlen=PICKUP_SAMPLE_FRAMES)
@@ -760,17 +833,89 @@ class WristServoTests(unittest.TestCase):
         with patch('gui.wrist_preview.tk.PhotoImage'), patch('gui.wrist_preview.orange_rims', return_value=[]):
             for _ in range(3):
                 preview.refresh()
-            self.assertIn('within XY tolerance', preview.status.configure.call_args.kwargs['text'])
+            self.assertIn('within the 10 px XY tolerance', preview.status.configure.call_args.kwargs['text'])
             self.assertIn('Rim unavailable', preview.rim_status.configure.call_args.kwargs['text'])
             self.assertIn('Valid frames 3/', preview.pixel_status.configure.call_args.kwargs['text'])
+            preview.panel.preview_reference.return_value = ((97, 70), '', 4, None, None)
             preview.panel.z_rim_radius.side_effect = ValueError('Invalid Z radius')
             preview.refresh()
-            self.assertIn('within XY tolerance', preview.status.configure.call_args.kwargs['text'])
+            self.assertIn('XY not aligned', preview.status.configure.call_args.kwargs['text'])
             self.assertIn('Rim unavailable', preview.rim_status.configure.call_args.kwargs['text'])
             row['pulse'] = 1405
             preview.refresh()
             self.assertFalse(preview.history.samples)
             self.assertIn('settle', preview.status.configure.call_args.kwargs['text'])
+
+    def test_capture_teach_view_preserves_profile_and_unifies_preview_with_align(self):
+        servo = make_servo()
+        servo.camera_index = Mock(return_value=1)
+        servo.z_rim_radius = Mock(return_value=None)
+        servo.xy_measurement = Mock()
+        servo.coarse_min_pixels = 200
+        servo.frame_size = (400, 300)
+        pose = HoverPose((139, 0, 60), -75, -88.4)
+        servo.app.cartesian.current_pose = pose
+        servo.app.motion_locked = False
+        servo.app.rows = {}
+        servo.pose = Mock(return_value=((1500,) * 5, Mock(), pose))
+        frame = np.zeros((300, 400, 3), np.uint8)
+        cv2.ellipse(frame, (190, 150), (63, 61), 0, 0, 360, (0, 140, 255), -1)
+        taught_frame = frame.copy()
+        taught_frame[:, 229:] = 0
+        pickup = largest_orange_component(wrist_xy_mask(taught_frame), 200)[0].center
+        hover = WristAlignment(pose, ((0.06, 0), (0, 0.06)), pickup)
+        lower = WristAlignment(HoverPose((139, 0, 35), -75, -88.4), hover.mapping, pickup)
+        profile = WristProfile(1, tuple(map(round, pickup)), None, servo.frame_size, alignment=hover,
+                               lower_alignment=lower)
+        servo.load_alignment(profile)
+        servo.xy_progress.clear_area = 12252
+
+        preview = object.__new__(WristPreview)
+        preview.panel = servo
+        preview.camera = 1
+        preview.color = None
+        preview.source = Mock()
+        live = frame.copy()
+        live[:, 228:] = 0
+        live = np.roll(live, 9, axis=1)
+        preview.source.read.side_effect = lambda: live.copy()
+        preview.frames = deque(maxlen=PICKUP_SAMPLE_FRAMES)
+        preview.history = WristCentroidWindow()
+        preview.pose_signature = None
+        preview.discard_frames = 0
+        preview.pixel_notice = ''
+        preview.show_mask = Mock(get=lambda: False)
+        preview.geometry_adjusted = True
+        for attr in ('pixel_status', 'status', 'rim_status', 'image', 'after'):
+            setattr(preview, attr, Mock())
+        servo.preview = preview
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'wrist_profile.json'
+            save_wrist_profile(profile, path)
+            with (patch('gui.wrist_servo.load_wrist_profile', side_effect=lambda: load_wrist_profile(path)),
+                  patch('gui.wrist_servo.save_wrist_profile', side_effect=lambda updated: save_wrist_profile(updated, path)),
+                  patch('gui.wrist_preview.tk.PhotoImage')):
+                preview.refresh()
+                self.assertIn('rim offset to Teach centroid is unknown', preview.status.configure.call_args.kwargs['text'])
+                with self.assertRaises(OrangeTargetOccluded):
+                    servo.observe(1, verify_center=True, clear_area=12252)
+                preview.source.read.side_effect = lambda: taught_frame.copy()
+                servo.capture_teach_view()
+                saved = load_wrist_profile(path)
+                self.assertEqual(saved.alignment, replace(hover, teach_view=servo.teach_view))
+                self.assertIsNotNone(saved.alignment.teach_view)
+                self.assertEqual(saved.lower_alignment, lower)
+
+                preview.source.read.side_effect = lambda: live.copy()
+                target = servo.observe(1, verify_center=True, clear_area=12252)
+                self.assertAlmostEqual(math.dist(target.center, pickup), 8.7, delta=0.3)
+                for _ in range(3):
+                    preview.refresh()
+                self.assertEqual(preview.history.stable_center(), target.center)
+                self.assertIn('within the 10 px XY tolerance. Teach-view centroid.',
+                              preview.status.configure.call_args.kwargs['text'])
+                servo.app.move_cartesian.assert_not_called()
 
     def test_offset_and_min_pixels_default_for_old_profiles_and_can_be_saved_without_teaching(self):
         hover = HoverPose((180.0, 10.0, 50.0), -90.0, 0.0)
@@ -930,7 +1075,7 @@ class WristServoTests(unittest.TestCase):
             servo.app.syncing = False
             servo.motion_event('done')
             servo.motion_event('done')
-            servo.after.assert_called_once_with(1000, servo.settled_step)
+            servo.after.assert_called_once_with(500, servo.settled_step)
             servo.capture.read.assert_not_called()
             servo.log_wrist_move_result(servo.observe(1))
         self.assertEqual(servo.capture.read.call_count, 8 + PICKUP_SAMPLE_FRAMES)
@@ -963,7 +1108,7 @@ class WristServoTests(unittest.TestCase):
         self.assertEqual(model.validate_path.call_count, 4)
         self.assertLess(servo.travel_left, starting_travel)
 
-        servo.observe.return_value = handle((100, 110))
+        servo.observe.return_value = handle((100, 111))
         servo.step()
         self.assertEqual(servo.app.move_cartesian.call_count, 4)
         servo.after.assert_called_once_with(WRIST_XY_CONFIRM_MS, servo.settled_step)
@@ -971,7 +1116,7 @@ class WristServoTests(unittest.TestCase):
         self.assertEqual(servo.s1_direction, S1Direction.RIGHT)
         self.assertEqual(servo.backlash_steps, 4)
         self.assertEqual(servo.remaining, normal_steps - 1)
-        self.assertIn('10.0 px', servo.message.set.call_args.args[0])
+        self.assertIn('11.0 px', servo.message.set.call_args.args[0])
 
     def test_check_after_s1_probe_stops_if_the_centroid_keeps_moving(self):
         servo = make_servo()
@@ -1009,6 +1154,7 @@ class WristServoTests(unittest.TestCase):
     def test_small_alignment_does_not_send_an_s1_probe_on_the_same_tick(self):
         servo = make_servo()
         simulate_base(servo)
+        servo.height_mode = 'Lower'
         servo.app.client.log = []
         servo.mapping = np.diag([1 / 12, 1 / 12])
         servo.xy_target.side_effect = lambda start, *_: (start[0] - 1, *start[1:])
@@ -1022,23 +1168,38 @@ class WristServoTests(unittest.TestCase):
         self.assertEqual(servo.remaining, 0)
         self.assertIn('XY precision limit reached', servo.message.set.call_args.args[0])
 
-    def test_alignment_stops_if_the_handle_drifts_farther_away(self):
-        servo = make_servo()
-        simulate_base(servo)
-        servo.mapping = np.diag([0.3, 0.3])
-        servo.s1_direction = S1Direction.RIGHT
-        servo.observe = Mock(side_effect=[handle((100, pixel_y)) for pixel_y in (108, 110, 112, 112)])
-        servo.begin_xy(servo.pose()[2])
+    def test_both_alignment_heights_shrink_step_on_second_increase_and_stop_on_third(self):
+        for mode in ('Hover', 'Lower'):
+            with self.subTest(mode=mode):
+                servo = make_servo()
+                simulate_base(servo)
+                servo.height_mode = mode
+                servo.mapping = np.diag([0.25, 0.25])
+                servo.s1_direction = S1Direction.RIGHT
+                servo.spend_xy_travel = Mock()
+                servo.begin_xy(servo.pose()[2])
 
-        for _ in range(3):
-            servo.step()
+                for error in (20, 25, 25, 30, 30, 35, 35):
+                    servo.step(first_target=handle((100, 100 + error)))
 
-        self.assertEqual(servo.app.move_cartesian.call_count, 2)
-        servo.after.assert_called_once_with(WRIST_XY_CONFIRM_MS, servo.settled_step)
-        servo.step()
-        self.assertEqual(servo.app.move_cartesian.call_count, 2)
-        self.assertEqual(servo.remaining, 0)
-        servo.message.set.assert_called_with('XY error grew from 8.0 to 12.0 px. See Serial log for the last move.')
+                moves = servo.spend_xy_travel.call_args_list
+                self.assertEqual([math.hypot(*call.kwargs['requested_xy']) for call in moves], [1, 1, 0.5])
+                self.assertEqual(servo.after.call_count, 3)
+                self.assertEqual(servo.remaining, 0)
+                self.assertIn('consecutive increases 3', servo.message.set.call_args.args[0])
+
+    def test_wrist_error_progress_resets_after_a_clear_improvement(self):
+        progress = WristProgress()
+        for error in (30, 35, 35, 40, 40):
+            progress.update_error(error)
+        self.assertEqual(progress.increases, 2)
+        self.assertEqual(progress.step_scale, 0.5)
+        self.assertEqual(progress.update_error(38), WristErrorAction.CORRECT)
+        self.assertEqual(progress.increases, 2)
+        self.assertEqual(progress.update_error(35), WristErrorAction.CORRECT)
+        self.assertEqual(progress.increases, 0)
+        self.assertEqual(progress.step_scale, 1)
+        self.assertEqual(progress.update_error(50), WristErrorAction.STOP)
 
     def test_alignment_resumes_after_the_error_recovers_while_holding(self):
         servo = make_servo()
@@ -1057,7 +1218,7 @@ class WristServoTests(unittest.TestCase):
 
         self.assertEqual(servo.app.move_cartesian.call_count, 2)
         self.assertGreater(servo.remaining, 0)
-        self.assertAlmostEqual(servo.best_xy_error, 35.9)
+        self.assertAlmostEqual(servo.xy_progress.error_px, 35.9)
 
     def test_alignment_rechecks_a_transient_unstable_reading_without_moving(self):
         servo = make_servo()
@@ -1101,6 +1262,7 @@ class WristServoTests(unittest.TestCase):
     def test_near_alignment_skips_correction_that_keeps_the_same_pwm_ticks(self):
         servo = make_servo()
         model = simulate_base(servo, reach_per_us=0.05)
+        servo.height_mode = 'Lower'
         start = (1186, 1815, 1674, 2480, 1000)
         same_ticks = (1186, 1817, 1675, 2481, 1000)
         servo.reference = pose = model.forward_pwm(start)
@@ -1176,6 +1338,7 @@ class WristServoTests(unittest.TestCase):
     def test_near_alignment_stops_when_the_full_correction_keeps_the_same_ticks(self):
         servo = make_servo()
         model = simulate_base(servo)
+        servo.height_mode = 'Lower'
         start = (1186, 1815, 1674, 2480, 1000)
         same_ticks = (1186, 1817, 1675, 2481, 1000)
         servo.reference = pose = model.forward_pwm(start)
@@ -1193,44 +1356,89 @@ class WristServoTests(unittest.TestCase):
         self.assertEqual(servo.remaining, 0)
         self.assertIn('XY precision limit reached', servo.message.set.call_args.args[0])
 
-    def test_adaptive_settle_discards_the_drifting_centroid_before_accepting_three_series(self):
-        servo = make_servo()
-        simulate_base(servo)
-        servo.begin_xy(servo.pose()[2])
-        servo.step = Mock()
-        servo.observe = Mock(side_effect=map(handle, ((338.8, 385.9), (339.6, 379.8),
-                                                     (339.5, 379.7), (339.7, 379.9))))
-        with patch('gui.wrist_servo.monotonic', return_value=10.0):
-            for _ in range(3):
+    def test_adaptive_settle_requires_two_series_within_the_height_specific_spread(self):
+        for mode, spread in (('Hover', 5), ('Lower', 3)):
+            with self.subTest(mode=mode):
+                servo = make_servo()
+                simulate_base(servo)
+                servo.height_mode = mode
+                servo.begin_xy(servo.pose()[2])
+                servo.step = Mock()
+                servo.observe = Mock(side_effect=map(handle, ((100, 100), (100, 101 + spread), (100, 101))))
+                for _ in range(2):
+                    servo.settled_step()
+                    servo.step.assert_not_called()
                 servo.settled_step()
-                servo.step.assert_not_called()
-            servo.settled_step()
-        self.assertEqual(servo.step.call_args.kwargs['first_target'].center, (339.6, 379.8))
-        self.assertIsNone(servo.xy_settling)
+                self.assertEqual(servo.step.call_args.kwargs['first_target'].center, (100, 101 + spread / 2))
+                self.assertIsNone(servo.xy_settling)
 
-    def test_adaptive_settle_times_out_without_a_correction_if_the_centroid_keeps_drifting(self):
+    def test_adaptive_settle_stops_after_one_stationary_retry_if_the_centroid_keeps_drifting(self):
         servo = make_servo()
         simulate_base(servo)
         servo.begin_xy(servo.pose()[2])
         servo.step = Mock()
-        servo.observe = Mock(side_effect=map(handle, ((338, 386), (339, 383), (340, 379))))
+        servo.observe = Mock(side_effect=map(handle, ((100, 100), (100, 106), (100, 112), (100, 118))))
         with patch('gui.wrist_servo.monotonic') as clock:
             clock.return_value = 10.0
-            servo.schedule_settled_step(1000)
-            for now in (11.0, 13.0, 15.0, 16.0):
+            servo.schedule_settled_step(500)
+            for now in (11.0, 13.0, 16.0):
+                clock.return_value = now
+                servo.settled_step()
+            servo.after.assert_called_with(0, servo.settled_step)
+            self.assertEqual(servo.xy_settling.deadline, 22.0)
+            self.assertFalse(servo.xy_settling.windows)
+            self.assertIn('Retrying once while holding', servo.message.set.call_args.args[0])
+            for now in (17.0, 20.0, 22.0):
                 clock.return_value = now
                 servo.settled_step()
         servo.step.assert_not_called()
-        self.assertEqual(servo.observe.call_count, 3)
+        self.assertEqual(servo.observe.call_count, 4)
         servo.app.move_cartesian.assert_not_called()
+        self.assertEqual(servo.remaining, 0)
+        self.assertIn('did not settle within 6 s', servo.message.set.call_args.args[0])
+
+    def test_adaptive_retry_uses_only_fresh_reliable_measurements(self):
+        servo = make_servo()
+        simulate_base(servo)
+        servo.begin_xy(servo.pose()[2])
+        servo.step = Mock()
+        servo.observe = Mock(side_effect=map(handle, ((100, 106), (100, 110), (100, 112))))
+        with patch('gui.wrist_servo.monotonic') as clock:
+            clock.return_value = 10
+            servo.settled_step()
+            clock.return_value = 16
+            servo.settled_step()
+            servo.settled_step()
+            servo.step.assert_not_called()
+            servo.settled_step()
+        self.assertEqual(servo.step.call_args.kwargs['first_target'].center, (100, 111))
+        servo.app.move_cartesian.assert_not_called()
+
+    def test_adaptive_settle_does_not_retry_after_the_center_becomes_unreliable(self):
+        servo = make_servo()
+        simulate_base(servo)
+        servo.begin_xy(servo.pose()[2])
+        servo.step = Mock()
+        visible = handle((100, 100))
+        obscured = replace(visible, occluded=True, center_quality='unreliable')
+        servo.observe = Mock(side_effect=(visible, obscured))
+        with patch('gui.wrist_servo.monotonic') as clock:
+            for now in (10, 13, 16):
+                clock.return_value = now
+                servo.settled_step()
+        servo.step.assert_not_called()
+        servo.app.move_cartesian.assert_not_called()
+        self.assertEqual(servo.after.call_count, 2)
         self.assertEqual(servo.remaining, 0)
         self.assertIn('did not settle within 6 s', servo.message.set.call_args.args[0])
 
     def test_alignment_rechecks_a_near_miss_before_commanding_a_move(self):
         servo = make_servo()
         simulate_base(servo)
+        servo.mapping = np.diag([0.3, 0.3])
+        servo.s1_direction = S1Direction.RIGHT
         servo.app.client.log = []
-        servo.observe = Mock(side_effect=(handle((100, 104.2)), handle((100, 111.2))))
+        servo.observe = Mock(side_effect=(handle((100, 104.2)), handle((100, 111.2)), handle((100, 111.2))))
         servo.begin_xy(servo.pose()[2])
 
         servo.step()
@@ -1238,10 +1446,26 @@ class WristServoTests(unittest.TestCase):
         servo.step()
 
         servo.app.move_cartesian.assert_not_called()
-        self.assertEqual(servo.remaining, 0)
-        servo.message.set.assert_called_with('XY error drifted from 4.2 to 11.2 px while holding position.')
-        self.assertIn('Error 4.2 px at PWM (1500, 1500, 1500, 1500, 1500)', servo.app.client.log[0])
-        self.assertIn('Error 11.2 px at PWM (1500, 1500, 1500, 1500, 1500)', servo.app.client.log[1])
+        self.assertGreater(servo.remaining, 0)
+        self.assertIn('Holding for a second reading', servo.message.set.call_args.args[0])
+        servo.step()
+        servo.app.move_cartesian.assert_called_once()
+        self.assertEqual(servo.xy_progress.increases, 1)
+
+    def test_alignment_does_not_count_or_move_on_an_unreliable_occluded_center(self):
+        servo = make_servo()
+        simulate_base(servo)
+        servo.begin_xy(servo.pose()[2], clear_area=12331)
+        servo.xy_progress.error_px = 103.8
+        obscured = replace(handle((100, 208.8)), area=8790, center_quality='unreliable', occluded=True)
+
+        servo.settled_step(first_target=obscured)
+
+        servo.app.move_cartesian.assert_not_called()
+        self.assertEqual(servo.xy_progress.error_px, 103.8)
+        self.assertEqual(servo.xy_progress.increases, 0)
+        self.assertEqual(servo.xy_progress.clear_area, 12331)
+        self.assertIn('Orange area 8,790 px | center unreliable | occlusion yes', servo.message.set.call_args.args[0])
 
     def test_alignment_stops_if_the_centroid_stays_unstable(self):
         servo = make_servo()
@@ -1288,7 +1512,7 @@ class WristServoTests(unittest.TestCase):
         simulate_base(servo)
         servo.mapping = np.diag([0.3, 0.3])
         servo.s1_direction = S1Direction.RIGHT
-        servo.observe = Mock(side_effect=(handle((100, 109)), handle((100, 108)), handle((100, 102), clipped=True)))
+        servo.observe = Mock(side_effect=(handle((100, 114)), handle((100, 113)), handle((100, 102), clipped=True)))
         servo.begin_xy(servo.pose()[2])
 
         for _ in range(3):
@@ -1327,3 +1551,338 @@ class WristServoTests(unittest.TestCase):
                 app.wrist.s1_direction = S1Direction.LEFT
                 app.on_event(event)
                 self.assertEqual(app.wrist.s1_direction, S1Direction.UNKNOWN)
+
+
+class PickLiftTests(unittest.TestCase):
+    def setUp(self):
+        self.servo = servo = make_servo()
+        self.pick = servo.pick_lift
+        self.model = model = offline_kinematics()
+        self.pwm = model.inverse_kinematics(139, 0, 60, -75, -88.4)[0].pwm
+        servo.pose = Mock(side_effect=lambda: (self.pwm, model, model.forward_pwm(self.pwm)))
+        servo.camera_index = Mock(return_value=0)
+        servo.taught_camera = 0
+        servo.cell_entry = Mock()
+        servo.cell_entry.get.return_value = ''
+        servo.app.rows = {6: {'pulse': 1100, 'lo': 400, 'hi': 2600}}
+        servo.app.cartesian.model.return_value = model
+        servo.app.send_joint.return_value = True
+        servo.app.move_cartesian.side_effect = lambda *args, **kwargs: setattr(servo.app, 'syncing', True)
+        servo.start_approach = Mock()
+        servo.set_pick_controls = Mock()
+        servo.settled_step = Mock()
+        servo.xy_measurement = Mock()
+        self.profile = WristProfile(0, (100, 100), None, (640, 480),
+                                    alignment=self.alignment(60), lower_alignment=self.alignment(35))
+        self.timers = {}
+        servo.after.side_effect = self.schedule
+        servo.after_cancel = Mock(side_effect=self.timers.pop)
+        servo.activate_height = Mock(side_effect=self.activate_height)
+
+    @staticmethod
+    def alignment(z):
+        return WristAlignment(HoverPose((139, 0, z), -75, -88.4), ((0.06, 0), (0, 0.06)), (100, 100))
+
+    def activate_height(self, mode, profile):
+        alignment = profile.alignment if mode == 'Hover' else profile.lower_alignment
+        self.servo.height_mode = mode
+        self.servo.reference = alignment.hover
+        self.servo.pickup_centroid = alignment.pickup_centroid
+        self.servo.mapping = np.array(alignment.mapping)
+
+    def schedule(self, delay_ms, callback):
+        token = object()
+        self.timers[token] = (delay_ms, callback)
+        return token
+
+    def run_pending(self):
+        _, callback = self.timers.pop(self.pick.pending)
+        callback()
+
+    def start_pick(self, profile=None):
+        with patch('gui.pick_lift.load_wrist_profile', return_value=profile or self.profile):
+            self.pick.start()
+
+    def finish_column(self):
+        while self.pick.awaiting_sync:
+            self.assertIsNone(self.pick.pending)
+            start, target = self.servo.app.move_cartesian.call_args.args
+            self.assertEqual(start, self.pwm)
+            self.servo.motion_event('moving')
+            self.assertIsNone(self.pick.pending)
+            self.pwm = target
+            self.servo.app.syncing = False
+            self.servo.motion_event('done')
+            self.assertGreater(self.timers[self.pick.pending][0], 0)
+            self.run_pending()
+
+    def acquire(self):
+        self.servo.approach = OverheadRun(None, 'X', (1, 1), self.profile.alignment.hover, Mock(), empirical=True,
+                                         handoff_reference=self.profile.alignment.pickup_centroid)
+        self.servo.approach.target = (139, 0)
+        self.servo.remaining = 1
+        self.assertTrue(self.servo.finish_or_hold_for_wrist(self.pwm, WristAcquisition('stable', handle((100, 100)), 'X')))
+        self.run_pending()
+
+    def test_center_pick_waits_for_every_move_and_the_gripper(self):
+        self.start_pick()
+        self.servo.start_approach.assert_called_once_with(empirical=True, cell_override=(1, 1))
+        self.assertEqual(self.pick.phase, PickPhase.APPROACH)
+        self.acquire()
+        self.assertEqual(self.pick.phase, PickPhase.HOVER_ALIGN)
+
+        # Use a post-alignment XY different from the overhead target.
+        self.pwm = self.model.inverse_kinematics(142, 3, 60, -75, -88.4)[0].pwm
+        hover = self.model.forward_pwm(self.pwm).tcp
+        self.servo.finish_alignment('XY alignment complete.')
+        self.run_pending()
+        self.finish_column()
+        self.assertEqual(self.pick.phase, PickPhase.LOWER_ALIGN)
+        lower = self.model.forward_pwm(self.pwm).tcp
+        self.assertAlmostEqual(lower[2], 35, delta=0.5)
+        self.assertLess(math.dist(lower[:2], hover[:2]), 0.5)
+
+        self.pwm = self.model.inverse_kinematics(140, 0, 35, -75, -88.4)[0].pwm
+        lower = self.model.forward_pwm(self.pwm).tcp
+        self.servo.finish_alignment('Accepted stable precision limit at 4.6 px.')
+        self.run_pending()
+        self.finish_column()
+        self.assertEqual(self.pick.phase, PickPhase.GRIP)
+        grasp = self.model.forward_pwm(self.pwm).tcp
+        self.assertAlmostEqual(grasp[2], 11, delta=0.5)
+        self.assertLess(math.dist(grasp[:2], lower[:2]), 0.5)
+        self.servo.app.send_joint.assert_called_once_with(self.servo.app.client.move, 6, 1600, pick=True)
+        self.pick.gripper_event({'pulse': 1600, 'busy': True})
+        self.assertIsNone(self.pick.pending)
+        self.servo.app.rows[6]['pulse'] = 1600
+        self.pick.gripper_event({'pulse': 1600, 'busy': False})
+        self.assertGreater(self.timers[self.pick.pending][0], 0)
+        self.run_pending()
+        self.assertEqual(self.pick.phase, PickPhase.LIFT)
+        self.finish_column()
+        lifted = self.model.forward_pwm(self.pwm).tcp
+        self.assertAlmostEqual(lifted[2], 60, delta=0.5)
+        self.assertLess(math.dist(lifted[:2], grasp[:2]), 0.5)
+        self.assertFalse(self.pick.active)
+        self.assertFalse(self.timers)
+
+    def test_pick_handoff_checks_the_pixel_error_without_requiring_a_cell_for_one_confirmed_piece(self):
+        self.start_pick()
+        servo = self.servo
+        servo.overhead_entry = Mock()
+        servo.overhead_entry.get.return_value = '300'
+        servo.piece_entry = Mock()
+        servo.piece_entry.get.return_value = 'X'
+        servo.height_mode = 'Lower'
+        servo.pickup_centroid = (440.1, 100)
+        servo.frame_size = None
+        servo.move_xy = Mock(return_value=self.pwm)
+        servo.app.client.log = []
+        servo.observe_wrist_acquisition = Mock(side_effect=(
+            WristAcquisition('stable', handle((440.1, 100)), 'X'),
+            WristAcquisition('stable', handle((260, 100)), 'X'),
+            WristAcquisition('stable', handle((222.7, 100))),
+        ))
+        piece = OverheadPiece('X', (139.0, 0.0), (1, 1), 100.0)
+        transient = OverheadPiece('X', (81.0, 0.0), (2, 1), 100.0)
+        off_board = OverheadPiece('X', (250.0, 0.0), None, 100.0)
+        observations = ((Mock(), [piece, transient, off_board]), (Mock(), [piece, off_board]), (Mock(), [piece, off_board]))
+        estimates = [((139, dy, 65.5), 210, (125, dy)) for dy in (52.7, 45, 38)]
+        with (patch('vision.board.load_layout'),
+              patch('vision.viewer.FrameSource'),
+              patch('vision.tracker.BoardTracker'),
+              patch('vision.overhead_pickup.observe_overhead_pieces', side_effect=observations),
+              patch('vision.overhead_pickup.estimate_tcp_from_tag_ray', side_effect=estimates)):
+            WristServo.start_approach(servo, empirical=True, cell_override=(1, 1))
+            self.assertEqual(servo.approach.handoff_reference, self.profile.alignment.pickup_centroid)
+            self.assertIsNone(self.pick.pending)
+            self.assertIn('Overhead error: 52.7 mm | Wrist error: 340.1 px', servo.app.client.log[-1])
+            servo.approach_step()
+            self.assertIsNone(self.pick.pending)
+            servo.approach_step()
+
+        self.assertEqual(servo.move_xy.call_count, 2)
+        self.assertIsNotNone(self.pick.pending)
+        self.assertIn('Wrist error: 122.7 px', servo.app.client.log[-1] + servo.app.client.log[-2])
+        self.run_pending()
+        self.assertEqual(self.pick.phase, PickPhase.HOVER_ALIGN)
+        servo.app.send_joint.assert_not_called()
+
+    def test_pick_approach_halves_second_increase_and_stops_on_third(self):
+        self.start_pick()
+        servo = self.servo
+        start = self.pwm
+        servo.approach = OverheadRun(Mock(), 'X', (1, 1), self.profile.alignment.hover, Mock(),
+                                    empirical=True, handoff_reference=(100, 100))
+        servo.remaining = 16
+        servo.move_xy = Mock(return_value=start)
+        servo.observe_wrist_acquisition = Mock(side_effect=[
+            WristAcquisition('stable', handle((100 + error, 100)), 'X')
+            for error in (150, 155, 155, 160, 160, 165, 165)
+        ])
+        piece = OverheadPiece('X', (139.0, 0.0), (1, 1), 100.0)
+        estimate = ((139, 40, 65.5), 210, (125, 40))
+        with (patch('vision.overhead_pickup.observe_overhead_pieces', return_value=(Mock(), [piece])),
+              patch('vision.overhead_pickup.estimate_tcp_from_tag_ray', return_value=estimate)):
+            servo.approach_step()
+            for _ in range(3):
+                move_count = servo.move_xy.call_count
+                servo.approach_step()
+                self.assertEqual(servo.move_xy.call_count, move_count)
+                delay, callback = self.timers.pop(servo.pending)
+                self.assertEqual(delay, APPROACH_SETTLE_MS)
+                self.assertIn('Holding at Hover to confirm', servo.message.set.call_args.args[0])
+                callback()
+
+        self.assertFalse(self.pick.active)
+        self.assertFalse(self.timers)
+        self.assertIn('consecutive increases 3', servo.message.set.call_args.args[0])
+        moves = servo.move_xy.call_args_list
+        y = servo.pose()[2].tcp[1]
+        for call, delta in zip(moves, (-4, -4, -2), strict=True):
+            self.assertAlmostEqual(call.args[3] - y, delta)
+        servo.app.send_joint.assert_not_called()
+
+    def test_pick_approach_holds_for_an_occluded_handle_without_handoff_or_worsening(self):
+        self.start_pick()
+        servo = self.servo
+        servo.approach = OverheadRun(Mock(), 'X', (1, 1), self.profile.alignment.hover, Mock(),
+                                    empirical=True, handoff_reference=(100, 100),
+                                    progress=WristProgress(clear_area=12331, error_px=103.8))
+        servo.remaining = 16
+        obscured = replace(handle((208.8, 100)), area=8790, center_quality='unreliable', occluded=True)
+
+        self.assertTrue(servo.finish_or_hold_for_wrist(self.pwm, WristAcquisition('obscured', obscured, retry=True)))
+
+        self.assertIsNone(self.pick.pending)
+        self.assertIsNone(servo.approach.wrist_error_px)
+        self.assertEqual(servo.approach.progress.increases, 0)
+        self.assertEqual(servo.approach.progress.clear_area, 12331)
+        self.assertIn('Orange area 8,790 px | center unreliable | occlusion yes', servo.message.set.call_args.args[0])
+        servo.app.move_cartesian.assert_not_called()
+        servo.app.send_joint.assert_not_called()
+
+    def test_pick_does_not_align_or_descend_at_the_overhead_limit_without_a_near_wrist_target(self):
+        self.start_pick()
+        servo = self.servo
+        servo.approach = OverheadRun(Mock(), 'X', (1, 1), self.profile.alignment.hover, Mock(),
+                                    empirical=True, handoff_reference=(100, 100))
+        servo.remaining = 16
+        servo.observe_wrist_acquisition = Mock(return_value=WristAcquisition('stable', handle((226, 100)), 'X'))
+        piece = OverheadPiece('X', (139.0, 0.0), (1, 1), 100.0)
+        with (patch('vision.overhead_pickup.observe_overhead_pieces', return_value=(Mock(), [piece])),
+              patch('vision.overhead_pickup.estimate_tcp_from_tag_ray', return_value=((139, 5, 65.5), 210, (125, 5)))):
+            servo.approach_step()
+
+        self.assertFalse(self.pick.active)
+        self.assertFalse(self.timers)
+        self.assertIn('Overhead estimate reached the 5 mm limit', servo.message.set.call_args.args[0])
+        servo.settled_step.assert_not_called()
+        servo.app.move_cartesian.assert_not_called()
+        servo.app.send_joint.assert_not_called()
+
+    def test_requires_center_cell_and_both_teach_references(self):
+        self.servo.cell_entry.get.return_value = '0,1'
+        self.start_pick()
+        self.assertFalse(self.pick.active)
+        self.assertIn('center cell 1,1', self.servo.message.set.call_args.args[0])
+        self.servo.cell_entry.get.return_value = ''
+        self.start_pick(WristProfile(0, (100, 100), None, (640, 480), alignment=self.profile.alignment))
+        self.assertFalse(self.pick.active)
+        self.assertIn('Save Lower Teach', self.servo.message.set.call_args.args[0])
+        self.servo.start_approach.assert_not_called()
+
+    def test_cancel_discards_next_stage_and_late_events(self):
+        self.start_pick()
+        self.acquire()
+        self.servo.finish_alignment('XY alignment complete.')
+        self.run_pending()
+        self.assertIsNotNone(self.pick.watchdog)
+        self.servo.stop('Cancelled by the operator.', hold_for_pick=False)
+        self.servo.motion_event('done')
+        self.assertFalse(self.pick.active)
+        self.assertFalse(self.timers)
+        self.servo.app.move_cartesian.assert_called_once()
+        self.servo.app.send_joint.assert_not_called()
+
+    def test_rejected_vertical_motion_stops_the_sequence(self):
+        self.start_pick()
+        self.acquire()
+        self.servo.finish_alignment('XY alignment complete.')
+        self.run_pending()
+        self.servo.app.syncing = False
+        self.servo.motion_event('limits')
+        self.assertFalse(self.pick.active)
+        self.assertFalse(self.timers)
+        self.servo.app.move_cartesian.assert_called_once()
+        self.servo.app.send_joint.assert_not_called()
+
+    def test_unverified_descent_is_blocked_before_first_segment(self):
+        self.start_pick()
+        self.acquire()
+        self.servo.finish_alignment('XY alignment complete.')
+        with patch.object(self.model, 'validate_path', side_effect=(None, ValueError('Table clearance.'))):
+            self.run_pending()
+        self.assertFalse(self.pick.active)
+        self.assertFalse(self.timers)
+        self.servo.app.move_cartesian.assert_not_called()
+
+    def test_gripper_acknowledgement_arrives_through_robot_control(self):
+        self.start_pick()
+        self.servo.app = app = object.__new__(App)
+        app.wrist = self.servo
+        app.parking = app.syncing = False
+        app.client = Mock()
+        app.client.log = []
+        app.on_view_changed = Mock()
+        app.update_output = Mock()
+        app.sync_slider_targets = Mock()
+        app.rows = {6: {'pulse': 1100, 'busy': False, 'holding': False, 'button': Mock()}}
+        self.pick.phase = PickPhase.GRIP
+        self.assertFalse(app.send_joint(app.client.move, 6, 1200))
+        app.client.move.assert_not_called()
+        self.assertTrue(app.send_joint(app.client.move, 6, 1600, pick=True))
+        app.on_event({'type': 'state', 'motor': 6, 'pulse': 1500, 'busy': True})
+        self.assertIsNone(self.pick.pending)
+        app.on_event({'type': 'state', 'motor': 6, 'pulse': 1600, 'busy': False})
+        self.assertFalse(app.rows[6]['awaiting'])
+        self.assertIsNotNone(self.pick.pending)
+
+    def test_hover_confirms_seven_pixels_without_sending_a_fine_correction(self):
+        self.start_pick()
+        self.acquire()
+        target = handle((100, 107.3))
+        self.servo.observe = Mock(return_value=target)
+        self.servo.xy_target = Mock()
+        self.servo.settled_step = lambda: WristServo.settled_step(self.servo)
+
+        self.servo.step(first_target=target)
+        self.assertIsNone(self.pick.pending)
+        self.assertEqual(self.timers[self.servo.pending][0], WRIST_XY_CONFIRM_MS)
+        for _ in range(WRIST_XY_SETTLE_WINDOWS):
+            _, callback = self.timers.pop(self.servo.pending)
+            callback()
+
+        self.assertIsNotNone(self.pick.pending)
+        self.servo.xy_target.assert_not_called()
+        self.servo.app.move_cartesian.assert_not_called()
+
+    def test_lower_precision_limit_requires_a_settled_residual_at_most_five_pixels(self):
+        for error, settled, accepted in ((4.6, True, True), (5.0, True, True), (5.1, True, False), (4.6, False, False)):
+            with self.subTest(error=error, settled=settled):
+                self.setUp()
+                self.start_pick()
+                self.acquire()
+                self.servo.finish_alignment('Hover aligned.')
+                self.run_pending()
+                self.finish_column()
+                self.assertEqual(self.pick.phase, PickPhase.LOWER_ALIGN)
+                self.servo.app.move_cartesian.reset_mock()
+                target = handle((100, 100 + error))
+                self.servo.xy_confirmation_error = error
+                self.servo.observe = Mock(return_value=target)
+                self.servo.fine_xy_target = Mock(return_value=None)
+                self.servo.step(first_target=target if settled else None)
+                self.assertEqual(self.pick.active, accepted)
+                self.assertEqual(self.pick.pending is not None, accepted)
+                self.servo.app.move_cartesian.assert_not_called()

@@ -35,7 +35,7 @@ class CartesianPoseInputTests(unittest.TestCase):
     def set_up_controls(self):
         interpreter = tk.Tcl()
         control = object.__new__(CartesianControl)
-        control.app = Mock(ready=True, motion_locked=False, sync_supported=True)
+        control.app = Mock(ready=True, motion_locked=False, manual_motion_locked=False, sync_supported=True)
         control.inputs = [tk.StringVar(interpreter, value=value) for value in ('81', '0', '60', '-75', '')]
         control.pose_json = tk.StringVar(interpreter)
         control.result = tk.StringVar(interpreter)

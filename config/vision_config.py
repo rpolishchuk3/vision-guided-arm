@@ -48,7 +48,8 @@ PICKUP_COARSE_MIN_PIXELS = 200
 PICKUP_WRIST_CORE_RADIUS_FRACTION = 0.12
 PICKUP_WRIST_CORE_RADIUS_PX = 2  # When a color sample is saved without a handle radius.
 PICKUP_XY_CORE_RADIUS_PX = 3  # Remove narrow strips at the native wrist resolution.
-WRIST_XY_ALIGNMENT_PX = 4.0
+WRIST_HOVER_XY_ALIGNMENT_PX = 10.0
+WRIST_LOWER_XY_ALIGNMENT_PX = 4.0
 # Lower retains the original limits. Hover can recover from an earlier overhead handoff.
 WRIST_XY_MAX_MOVES = 8
 WRIST_HOVER_XY_MAX_MOVES = 35
@@ -63,13 +64,36 @@ WRIST_COARSE_STEP_MM = 0.5
 PICKUP_SAMPLE_FRAMES = 7
 PICKUP_MIN_STABLE_FRAMES = 3
 PICKUP_CENTER_JITTER_PX = 3.0
+# Below this fraction of the last clear area, verify the visible rim before using a center.
+WRIST_OCCLUSION_AREA_FRACTION = 0.80
+# Match the centered Teach silhouette only in its local pickup neighborhood.
+WRIST_TEACH_VIEW_MAX_ERROR_PX = 25.0
+WRIST_TEACH_VIEW_MIN_SIZE_FRACTION = 0.90
+WRIST_TEACH_VIEW_MIN_MASK_IOU = 0.85
+# Expected shape of an unobscured handle and minimum support for a reconstructed rim.
+WRIST_RIM_MIN_AXIS_RATIO = 0.65
+WRIST_CLEAR_RIM_SUPPORT = (0.875, 0.85)  # angular coverage, contour inlier fraction
+WRIST_CLEAR_RIM_AREA_RATIO = (0.88, 1.12)  # visible area divided by fitted ellipse area
+WRIST_RIM_CUT_LENGTH_FRACTION = 0.45
+# A reconstructed wrist rim must span at least this fraction of its full angle.
+WRIST_OCCLUDED_RIM_MIN_ARC_FRACTION = 0.625
+WRIST_OCCLUDED_RIM_MIN_INLIER_FRACTION = 0.55
+WRIST_OCCLUDED_RIM_AREA_RATIO = (0.55, 1.05)
+# A reconstructed rim should still match the last clear handle size at this height.
+WRIST_OCCLUDED_RIM_MIN_AREA_FRACTION = 0.90
+# Large increases stop immediately. Smaller confirmed increases use the retry policy.
+WRIST_XY_STOP_INCREASE_PX = 15.0
+WRIST_XY_MAX_CONSECUTIVE_INCREASES = 3
 WRIST_SETTLE_DISCARD_FRAMES = 8
+# Keep the existing delay for Teach jogs. XY alignment starts sampling sooner after sync done.
 WRIST_SETTLE_MS = 1000
+WRIST_XY_POST_SYNC_SETTLE_MS = 500
 WRIST_XY_SETTLE_RETRIES = 2
 WRIST_XY_CONFIRM_MS = 1500
 # An individual frame series can be stable while the arm is still creeping.
-WRIST_XY_SETTLE_WINDOWS = 3
-WRIST_XY_SETTLE_WINDOW_SPREAD_PX = 1.5
+WRIST_XY_SETTLE_WINDOWS = 2
+WRIST_HOVER_XY_SETTLE_SPREAD_PX = 5.0
+WRIST_LOWER_XY_SETTLE_SPREAD_PX = 3.0
 WRIST_XY_SETTLE_POLL_MS = 200
 WRIST_XY_SETTLE_TIMEOUT_MS = 6000
 # Limit the taught-hover pick demo to its recorded pickup area.
@@ -79,6 +103,18 @@ WRIST_XY_RANGE_MM = 15.0
 # Size and refresh interval for the teaching preview inside Robot Arm Control.
 WRIST_PREVIEW_MAX_PX = 480
 WRIST_PREVIEW_INTERVAL_MS = 100
+
+# Diagnostic-only ellipse detector. Sizes are relative to the shorter image side.
+WRIST_ELLIPSE_GRIPPER_US = 1100
+WRIST_ELLIPSE_DIAMETER_FRACTION = (0.08, 0.60)
+WRIST_ELLIPSE_MIN_AXIS_RATIO = 0.68
+WRIST_ELLIPSE_EDGE_MARGIN_PX = 4
+WRIST_ELLIPSE_INLIER_DISTANCE_PX = 2.0
+WRIST_ELLIPSE_MIN_ARC_FRACTION = 0.50
+WRIST_ELLIPSE_MIN_VISIBLE_IOU = 0.80
+# Native wrist-image radius measured at Hover Z = 60 mm.
+WRIST_CIRCLE_HOVER_RADIUS_PX = 62.5
+WRIST_CIRCLE_HOVER_RADIUS_RANGE_PX = (57.0, 68.0)
 
 # Optional extra tag placed flat near the work area for close-range wrist tracking.
 WRIST_TAG_ID = 5
@@ -148,6 +184,8 @@ APPROACH_STEP_MM = 4.0
 APPROACH_GAIN = 0.6
 APPROACH_MAX_MOVES = 15
 APPROACH_RANGE_MM = 60.0
+# Maximum wrist centroid error from Hover Teach before starting automatic XY alignment.
+APPROACH_HANDOFF_MAX_ERROR_PX = 125.0
 # Keep the overhead loop and its wrist acquisition at their existing cadence.
 APPROACH_SETTLE_MS = 350
 APPROACH_WRIST_DISCARD_FRAMES = 4
