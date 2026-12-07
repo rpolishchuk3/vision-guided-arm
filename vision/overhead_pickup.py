@@ -4,11 +4,13 @@ from dataclasses import dataclass
 import math
 from math import dist, isfinite
 
+import numpy as np
+
 from config import geometry_config as geom
 from config import vision_config as cfg
 from config.motion_config import HANDLE_TOP_MM, TRANSIT_MIN_Z_MM
 from vision import board
-from vision.camera import locate_effector_from_tag_pose, point_below
+from vision.camera import locate_effector_from_tag_pose, point_below, project_gripper_tag_to_height
 from vision.pickup import colored_pieces
 
 
@@ -24,40 +26,108 @@ class ApproachObservation:
     grip_tilt_deg: float = 0.0
 
 
-def observe_overhead_piece(frame, tracker, kind, cell):
+@dataclass(frozen=True)
+class OverheadPiece:
+    kind: str
+    xy: tuple[float, float]
+    cell: tuple[int, int] | None
+    area_px: float
+
+
+def observe_overhead_pieces(frame, tracker):
     tracker.update(frame)
     if not tracker.current_board:
         raise ValueError("Show the overhead board tags for a fresh board pose.")
     camera = tracker.camera()
     if camera is None:
         raise ValueError("Show the board tags in the overhead camera.")
-    matches = []
+    pieces = []
     for piece in colored_pieces(frame):
-        if piece.kind != kind:
-            continue
         xy = point_below(camera, *piece.pixel, HANDLE_TOP_MM)
-        if not all(isfinite(v) for v in xy):
-            continue
-        if cell is None or board.cell_at_board(*xy) == cell:
-            matches.append(board.board_to_arm(*xy))
+        if all(isfinite(v) for v in xy):
+            pieces.append(OverheadPiece(piece.kind, board.board_to_arm(*xy), board.cell_at_board(*xy), piece.area_px))
+    return camera, pieces
+
+
+def select_overhead_piece(pieces, kind, cell):
+    matches = [piece for piece in pieces if piece.kind == kind and (cell is None or piece.cell == cell)]
     if len(matches) > 1:
         raise ValueError(f"Found {len(matches)} matching {kind} pieces. Select a cell or isolate one piece.")
-    return camera, matches[0] if matches else None
+    return matches[0] if matches else None
 
 
-def grip_point_from_arm_plane(x, y, offset_mm=geom.LATERAL_TCP_OFFSET_MM):
+def observe_overhead_piece(frame, tracker, kind, cell):
+    camera, pieces = observe_overhead_pieces(frame, tracker)
+    target = select_overhead_piece(pieces, kind, cell)
+    return camera, target.xy if target is not None else None
+
+
+def visible_locked_piece_xy(locked, pieces, same_kind_count):
+    """Ignore shifted centroids of occluded handles when checking whether the piece moved."""
+    candidates = [piece for piece in pieces if piece.kind == locked.kind
+                  and (same_kind_count == 1 or piece.cell == locked.cell)
+                  and piece.area_px >= locked.area_px * cfg.APPROACH_VISIBLE_HANDLE_FRACTION]
+    return candidates[0].xy if len(candidates) == 1 else None
+
+
+def grip_point_from_arm_plane(x, y, offset_mm=geom.LATERAL_TCP_OFFSET_MM, *, yaw_deg=None):
     """The jaw centre from a point in the arm plane, in the arm frame (mm).
 
     Tag 4 sits on the arm centre line, so TAG_GRIP_OFFSET_MM gives a point in the arm plane. The
     jaws are offset_mm to the right of that plane, looking outward from the base. The arm plane
     passes through the base axis, so its heading is the direction of the point itself. This
-    holds while the gripper is in front of the base, which is always the case over the board."""
+    holds while the gripper is in front of the base. Inspect can supply the FK yaw directly."""
 
-    heading = math.atan2(y, x)
+    heading = math.atan2(y, x) if yaw_deg is None else math.radians(yaw_deg)
     # The right-hand direction of the heading (cos h, sin h) is (sin h, -cos h)
     grip_x = x + offset_mm * math.sin(heading)
     grip_y = y - offset_mm * math.cos(heading)
     return grip_x, grip_y
+
+
+def tag_to_tcp_distance_mm(gripper_pwm):
+    """Interpolate the measured axial distance between the open and closed S6 pulses."""
+    open_pwm, open_mm = cfg.TAG_TO_TCP_OPEN
+    closed_pwm, closed_mm = cfg.TAG_TO_TCP_CLOSED
+    fraction = max(0.0, min(1.0, (gripper_pwm - open_pwm) / (closed_pwm - open_pwm)))
+    return open_mm + fraction * (closed_mm - open_mm)
+
+
+def empirical_hover_tag_height_mm(tcp, pitch_deg, roll_deg, gripper_pwm):
+    """Return the measured Tag 4 plane for a matching open Hover, allowing PWM rounding."""
+    x, _, z = tcp
+    if gripper_pwm != cfg.EMPIRICAL_OVERHEAD_OPEN[0] or not all(map(isfinite, tcp)):
+        return None
+    pose = (z, pitch_deg, roll_deg)
+    if any(not isfinite(actual) or abs(actual - target) > 1.0
+           for actual, target in zip(pose, cfg.EMPIRICAL_OVERHEAD_HOVER)):
+        return None
+    row_x, row_heights = zip(*sorted(cfg.EMPIRICAL_OVERHEAD_TAG_HEIGHT_BY_X_MM.items()))
+    return float(np.interp(x, row_x, row_heights))
+
+
+def estimate_tcp_from_tag_ray(camera, gripper_tag, *, closed_tcp_z_mm, yaw_deg, pitch_deg,
+                              tag_to_tcp_mm, lateral_mm=geom.LATERAL_TCP_OFFSET_MM,
+                              tag_height_mm=None, actual_pitch_deg=None):
+    """Return TCP, tag height, and the tag center XY in the arm frame."""
+    # The tag is fixed to the wrist. Opening the jaws moves TCP along the axis, not the tag.
+    # A pitch-only override leaves the ray's height plane from the original FK estimate.
+    if tag_height_mm is None:
+        tag_height_mm = closed_tcp_z_mm - cfg.TAG_TO_TCP_CLOSED[1] * math.sin(math.radians(pitch_deg))
+    if not isfinite(tag_height_mm) or tag_height_mm < 0:
+        raise ValueError("Tag height above the board must be a finite, nonnegative number.")
+    used_pitch = pitch_deg if actual_pitch_deg is None else actual_pitch_deg
+    if not isfinite(used_pitch):
+        raise ValueError("Gripper pitch must be finite.")
+    yaw, pitch = map(math.radians, (yaw_deg, used_pitch))
+    tag_xy = project_gripper_tag_to_height(camera, gripper_tag, tag_height_mm)
+    if tag_xy is None or not all(isfinite(value) for value in tag_xy):
+        raise ValueError("Tag 4 ray cannot intersect the estimated tag-height plane.")
+    tag_x, tag_y = board.board_to_arm(*tag_xy)
+    axial_xy = tag_to_tcp_mm * math.cos(pitch)
+    x, y = grip_point_from_arm_plane(tag_x + axial_xy * math.cos(yaw), tag_y + axial_xy * math.sin(yaw),
+                                    lateral_mm, yaw_deg=yaw_deg)
+    return (x, y, tag_height_mm + tag_to_tcp_mm * math.sin(pitch)), tag_height_mm, (tag_x, tag_y)
 
 
 def observe_approach(camera, piece_xy, gripper_tag, *, expected_z=None, commanded_yaw_pitch=None):
@@ -87,7 +157,8 @@ def observe_approach(camera, piece_xy, gripper_tag, *, expected_z=None, commande
     return ApproachObservation(piece_xy, grip_xy, grip.height_mm, grip.tilt_deg)
 
 
-def approach_correction(observation, commanded_z, initial_target=None, *, expected_z=None):
+def approach_correction(observation, commanded_z, initial_target=None, *, expected_z=None,
+                        stop_error_mm=cfg.APPROACH_MIN_ERROR_MM):
     """Move toward the saved target using the current overhead estimate of the jaws."""
     if observation.grip_tilt_deg > cfg.APPROACH_MAX_TAG_TILT_DEG:
         raise ValueError(
@@ -109,7 +180,7 @@ def approach_correction(observation, commanded_z, initial_target=None, *, expect
     if visible_piece is not None and dist(visible_piece, target_xy) > cfg.APPROACH_TARGET_DRIFT_MM:
         raise ValueError("The overhead target moved during the approach.")
     error = dist(target_xy, observation.grip_xy)
-    if error <= cfg.APPROACH_MIN_ERROR_MM:
+    if error <= stop_error_mm:
         return None
     gain = min(cfg.APPROACH_GAIN, cfg.APPROACH_STEP_MM / error)
     return tuple((target - current) * gain for target, current in zip(target_xy, observation.grip_xy))

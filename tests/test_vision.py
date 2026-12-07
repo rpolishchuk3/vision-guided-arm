@@ -16,8 +16,9 @@ from config import vision_config as cfg
 from vision import board as board_geometry
 from vision.camera import CameraModel, locate_effector, locate_effector_from_tag_pose, point_below
 from vision.markers import board_tags_only, create_detector, detect_tags
-from vision.overhead_pickup import (ApproachObservation, approach_correction, grip_point_from_arm_plane,
-                                    observe_approach, observe_overhead_piece)
+from vision.overhead_pickup import (ApproachObservation, approach_correction, empirical_hover_tag_height_mm,
+                                    estimate_tcp_from_tag_ray, grip_point_from_arm_plane, observe_approach, observe_overhead_piece,
+                                    tag_to_tcp_distance_mm)
 from vision.pickup import (OrangeTargetUnavailable, WristCentroidWindow, coarse_orange_centers, coarse_orange_patches,
                            colored_pieces, largest_orange_component, orange_centers, orange_mask, orange_rims,
                            sample_wrist_color, stable_orange_center, wrist_orange_mask, wrist_xy_mask)
@@ -168,6 +169,71 @@ class VisionTests(unittest.TestCase):
         tag_pixel = self.scene.project([[effector_x, effector_y, -tag_height]])[0]
         self.assertLess(distance(effector.pixel, true_pixel), 3.0)
         self.assertGreater(distance(tag_pixel, true_pixel), 20.0)
+
+    def test_tag_ray_uses_closed_fk_height_for_both_jaw_positions(self):
+        rotation = cv2.Rodrigues(self.scene.rotation_vector)[0]
+        translation = self.scene.translation.reshape(3, 1)
+        camera = CameraModel(self.scene.matrix, rotation, translation, -rotation.T @ translation)
+        tag_arm_xy = (108.0, -27.0)
+        tag_board_xy = board_geometry.arm_to_board(*tag_arm_xy)
+        closed_z, pitch_deg, yaw_deg = 55.0, -75.0, 30.0
+        yaw, pitch = map(math.radians, (yaw_deg, pitch_deg))
+        axis = (math.cos(yaw) * math.cos(pitch), math.sin(yaw) * math.cos(pitch), math.sin(pitch))
+        tag_height = closed_z - 162.0 * axis[2]
+        corners = self.scene.project([
+            (tag_board_xy[0] + u, tag_board_xy[1] + v, -tag_height + u / 3)
+            for u, v in ((-9, -9), (9, -9), (9, 9), (-9, 9))
+        ])
+        lateral = (5.15, -10.3 * math.cos(yaw), 0)
+
+        with patch('vision.camera.cv2.solvePnPGeneric', side_effect=AssertionError('Tag ray must not use PnP')):
+            for pulse, expected_distance in ((1100, 150.0), (1332, 156.0), (1564, 162.0), (1600, 162.0)):
+                with self.subTest(pulse=pulse):
+                    distance_mm = tag_to_tcp_distance_mm(pulse)
+                    self.assertEqual(distance_mm, expected_distance)
+                    tcp, height, center_xy = estimate_tcp_from_tag_ray(
+                        camera, corners, closed_tcp_z_mm=closed_z, yaw_deg=yaw_deg,
+                        pitch_deg=pitch_deg, tag_to_tcp_mm=distance_mm)
+                    expected = tuple(origin + distance_mm * step + offset
+                                     for origin, step, offset in zip((*tag_arm_xy, tag_height), axis, lateral))
+                    self.assertAlmostEqual(height, tag_height)
+                    np.testing.assert_allclose(tcp, expected, atol=0.001)
+                    np.testing.assert_allclose(center_xy, tag_arm_xy, atol=0.001)
+
+        measured_height, measured_pitch = 205.0, -70.0
+        measured_corners = self.scene.project([
+            (tag_board_xy[0] + u, tag_board_xy[1] + v, -measured_height + u / 3)
+            for u, v in ((-9, -9), (9, -9), (9, 9), (-9, 9))
+        ])
+        tcp, height, center_xy = estimate_tcp_from_tag_ray(
+            camera, measured_corners, closed_tcp_z_mm=closed_z, yaw_deg=yaw_deg,
+            pitch_deg=pitch_deg, tag_to_tcp_mm=162.0, tag_height_mm=measured_height, actual_pitch_deg=measured_pitch)
+        measured_pitch_rad = math.radians(measured_pitch)
+        axial_xy = 162.0 * math.cos(measured_pitch_rad)
+        self.assertEqual(height, measured_height)
+        np.testing.assert_allclose(center_xy, tag_arm_xy, atol=0.001)
+        np.testing.assert_allclose(tcp, (tag_arm_xy[0] + axial_xy * math.cos(yaw) + lateral[0],
+                                         tag_arm_xy[1] + axial_xy * math.sin(yaw) + lateral[1],
+                                         measured_height + 162.0 * math.sin(measured_pitch_rad)), atol=0.001)
+        _, height, center_xy = estimate_tcp_from_tag_ray(
+            camera, corners, closed_tcp_z_mm=closed_z, yaw_deg=yaw_deg,
+            pitch_deg=pitch_deg, tag_to_tcp_mm=162.0, actual_pitch_deg=measured_pitch)
+        self.assertAlmostEqual(height, tag_height)
+        np.testing.assert_allclose(center_xy, tag_arm_xy, atol=0.001)
+
+    def test_empirical_hover_tag_height_interpolates_only_at_the_open_hover(self):
+        for x, height in ((50, 215.0), (81, 215.0), (110, 212.5), (139, 210.0),
+                          (168, 209.5), (197, 209.0), (220, 209.0)):
+            with self.subTest(x=x):
+                self.assertEqual(empirical_hover_tag_height_mm((x, 0, 60), -75, -88.4, 1100), height)
+        self.assertEqual(empirical_hover_tag_height_mm((139, -0.1, 60.2), -75.1, -88.2, 1100), 210.0)
+        self.assertEqual(empirical_hover_tag_height_mm((139, -58, 60), -75, -88.4, 1100), 210.0)
+        self.assertEqual(empirical_hover_tag_height_mm((139, 58, 60), -75, -88.4, 1100), 210.0)
+        for y, z, pitch, roll, pulse in ((0, 58, -75, -88.4, 1100),
+                                        (0, 60, -85.3, -88.4, 1100), (0, 60, -75, -90, 1100),
+                                        (0, 60, -75, -88.4, 1564)):
+            with self.subTest(y=y, z=z, pitch=pitch, roll=roll, pulse=pulse):
+                self.assertIsNone(empirical_hover_tag_height_mm((139, y, z), pitch, roll, pulse))
 
     def test_point_below_with_a_known_height(self):
         tracker = self.tracker_for(self.scene.render())

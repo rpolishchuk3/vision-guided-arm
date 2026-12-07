@@ -45,11 +45,25 @@ def _joint_values(values):
     return values
 
 
+def z_compensation_mm(x):
+    """Estimated loss of TCP height at arm-frame X, clamped to the measured rows."""
+    if not geom.Z_COMPENSATION_ENABLED:
+        return 0.0
+    rows = sorted(geom.Z_COMPENSATION_BY_ROW_MM.items())
+    if x <= rows[0][0]:
+        return rows[0][1]
+    for (left_x, left_z), (right_x, right_z) in zip(rows, rows[1:]):
+        if x <= right_x:
+            fraction = (x - left_x) / (right_x - left_x)
+            return left_z + fraction * (right_z - left_z)
+    return rows[-1][1]
+
+
 def forward_kinematics(angles_deg, links=LINKS, lateral_mm=geom.LATERAL_TCP_OFFSET_MM):
     """Compute TCP and joint locations from kinematic angles ordered S1 to S5.
     links is (upper arm, forearm, tool) in mm. A kinematic correction may replace the measured ones.
     lateral_mm moves only the TCP sideways out of the arm plane, positive to the right looking
-    outward along the arm. The joints S2 to S4 stay in the arm plane."""
+    outward along the arm. Only TCP height includes the empirical Z compensation."""
     a1, a2, a3, a4, a5 = _joint_values(angles_deg)
     yaw = math.radians(a1)
     cos_yaw, sin_yaw = math.cos(yaw), math.sin(yaw)
@@ -67,7 +81,7 @@ def forward_kinematics(angles_deg, links=LINKS, lateral_mm=geom.LATERAL_TCP_OFFS
     in_plane = joints['TCP']
     tcp_x = in_plane[0] + lateral_mm * sin_yaw
     tcp_y = in_plane[1] - lateral_mm * cos_yaw
-    joints['TCP'] = (tcp_x, tcp_y, in_plane[2])
+    joints['TCP'] = (tcp_x, tcp_y, in_plane[2] - z_compensation_mm(tcp_x))
     return Pose(joints['TCP'], pitch, a5, joints)
 
 
@@ -88,7 +102,7 @@ class ArmKinematics:
 
     correction is an optional robot.kinematic_correction.KinematicCorrection fitted from camera
     measurements. Its joint offsets are added to the angles the calibration curves give, and its
-    link lengths replace the measured ones. Without it the model is exactly the measured one.
+    link lengths replace the measured ones.
     joint_offsets_deg are the hand-taught offsets, by default HAND_TAUGHT_JOINT_OFFSETS_DEG: IK
     turns angle + offset into a pulse, and FK turns a pulse into its angle - offset."""
 
@@ -191,7 +205,7 @@ class ArmKinematics:
         upper, forearm, tool = self.links
         pitch_deg = math.remainder(pitch_deg, 360)
         pitch = math.radians(pitch_deg)
-        wrist_z = z - geom.BASE_HEIGHT_MM - tool * math.sin(pitch)
+        wrist_z = z + z_compensation_mm(x) - geom.BASE_HEIGHT_MM - tool * math.sin(pitch)
         # Check both signed radial planes geometrically before reporting a joint-limit error.
         wrist_offset = geom.SHOULDER_OFFSET_MM + tool * math.cos(pitch)
         if not any(abs(upper - forearm) - EPS_MM <= math.hypot(r - wrist_offset, wrist_z)
@@ -272,6 +286,12 @@ class ArmKinematics:
         self.check_table(self.forward_pwm(target_pwm))
         delta = tuple(b - a for a, b in zip(start_pwm, target_pwm))
         pitch_slopes = tuple(axis.max_slope for axis in self.axes[1:4])
+        z_slope = 0.0
+        if geom.Z_COMPENSATION_ENABLED:
+            rows = sorted(geom.Z_COMPENSATION_BY_ROW_MM.items())
+            z_slope = max((abs(b_z - a_z) / (b_x - a_x)
+                           for (a_x, a_z), (b_x, b_z) in zip(rows, rows[1:])), default=0.0)
+        yaw_radius = abs(geom.SHOULDER_OFFSET_MM) + sum(self.links) + abs(self.lateral_mm)
 
         def check_interval(lo, hi, depth):
             mid = (lo + hi) * 0.5
@@ -279,10 +299,18 @@ class ArmKinematics:
             self.check_table(pose)
             # Bound height loss using |sin(a) - sin(b)| <= |a - b| and the
             # largest calibration slope. The extra half µs covers PWM rounding.
+            half_width = (hi - lo) * 0.5
             sweep = height_bound = 0.0
             for name, length, d, slope in zip(('S3', 'S4', 'TCP'), self.links, delta[1:4], pitch_slopes):
-                sweep += math.radians((abs(d) * (hi - lo) * 0.5 + 0.5) * slope) if d else 0.0
+                sweep += math.radians((abs(d) * half_width + 0.5) * slope) if d else 0.0
                 height_bound += length * sweep
+                if name == 'TCP' and z_slope:
+                    # The same pitch sweep bounds planar reach. Yaw also changes TCP X,
+                    # including the projection of the fixed lateral offset.
+                    base_sweep = (math.radians((abs(delta[0]) * half_width + 0.5) * self.axes[0].max_slope)
+                                  if delta[0] else 0.0)
+                    x_bound = height_bound + yaw_radius * base_sweep
+                    height_bound += x_bound * z_slope
                 if pose.joints[name][2] - height_bound < geom.TABLE_CLEARANCE_MM:
                     break
             else:

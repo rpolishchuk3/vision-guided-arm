@@ -1,11 +1,44 @@
 """Cartesian preview and controls for the desktop GUI."""
 
+import json
+import math
 import tkinter as tk
 from tkinter import ttk
 
 from config.geometry_config import JOINTS, TABLE_CLEARANCE_MM
 from robot.kinematic_correction import load_kinematic_correction
 from robot.kinematics import ArmKinematics
+
+
+def parse_pose_json(text):
+    """Read X, Y, Z, pitch and optional roll from a pasted JSON object."""
+
+    def unique_fields(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError('Use each pose field only once.')
+        return fields
+
+    try:
+        pose = json.loads(text, parse_int=float, object_pairs_hook=unique_fields)
+    except json.JSONDecodeError as exc:
+        raise ValueError('Use a JSON object such as {"x":139,"y":-30,"z":60,"pitch":-75,"roll":null}.') from exc
+
+    required = ('x', 'y', 'z', 'pitch')
+    fields = (*required, 'roll')
+    if not isinstance(pose, dict) or not all(field in pose for field in required) or set(pose) - set(fields):
+        raise ValueError('Use x, y, z and pitch in the pose object. Roll is optional.')
+
+    values = []
+    for field in fields:
+        value = pose.get(field)
+        if field == 'roll' and value is None:
+            values.append(None)
+        elif type(value) is not float or not math.isfinite(value):
+            raise ValueError(f'Pose field "{field}" must be a finite number.')
+        else:
+            values.append(value)
+    return tuple(values)
 
 
 class CartesianControl(ttk.LabelFrame):
@@ -31,9 +64,16 @@ class CartesianControl(ttk.LabelFrame):
         self.calculate_button.pack(side='left')
         self.move_button = ttk.Button(fields, text='Move to Target', command=self.move, state='disabled')
         self.move_button.pack(side='left', padx=(6, 0))
+        paste_row = ttk.Frame(self)
+        paste_row.pack(fill='x', pady=(0, 5))
+        ttk.Label(paste_row, text='Paste pose (JSON)').pack(side='left', padx=(0, 8))
+        self.pose_json = tk.StringVar()
+        pose_entry = ttk.Entry(paste_row, textvariable=self.pose_json)
+        pose_entry.pack(side='left', fill='x', expand=True)
+        pose_entry.bind('<Return>', self.calculate)
         ttk.Label(self, textvariable=self.result, wraplength=740).pack(anchor='w')
         ttk.Label(self, text=f'Modeled table clearance: {TABLE_CLEARANCE_MM} mm. Other collisions are unchecked.').pack(anchor='w')
-        for value in self.inputs:
+        for value in (*self.inputs, self.pose_json):
             value.trace_add('write', self.invalidate)
 
     def invalidate(self, *_):
@@ -81,12 +121,17 @@ class CartesianControl(ttk.LabelFrame):
         self.estimate.set('Current estimate  X {:.1f}   Y {:.1f}   Z {:.1f} mm   |   Pitch {:.1f}°   Roll {:.1f}°'.format(
             *pose.tcp, pose.pitch_deg, pose.roll_deg))
 
-    def calculate(self):
+    def calculate(self, _event=None):
         if not self.app.ready or self.app.motion_locked:
             return
         self.solution = None
         self.preview_start = None
         try:
+            pasted = self.pose_json.get().strip()
+            if pasted:
+                for field, value in zip(self.inputs, parse_pose_json(pasted)):
+                    field.set('' if value is None else str(value))
+                self.pose_json.set('')
             values = [var.get().strip().replace(',', '.') for var in self.inputs]
             try:
                 x, y, z, pitch = map(float, values[:4])

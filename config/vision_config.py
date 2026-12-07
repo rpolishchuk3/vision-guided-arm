@@ -1,7 +1,7 @@
 """Camera, ArUco tag and board settings for the vision code. Lengths in millimetres."""
 
-# OpenCV index of the overhead camera
-CAMERA_INDEX = 0
+# OpenCV index of the overhead FireWire camera.
+CAMERA_INDEX = 300
 
 # Default wrist camera index. The viewer can override it with --wrist-camera.
 WRIST_CAMERA_INDEX = 1
@@ -49,7 +49,10 @@ PICKUP_WRIST_CORE_RADIUS_FRACTION = 0.12
 PICKUP_WRIST_CORE_RADIUS_PX = 2  # When a color sample is saved without a handle radius.
 PICKUP_XY_CORE_RADIUS_PX = 3  # Remove narrow strips at the native wrist resolution.
 WRIST_XY_ALIGNMENT_PX = 4.0
+# Lower retains the original limits. Hover can recover from an earlier overhead handoff.
 WRIST_XY_MAX_MOVES = 8
+WRIST_HOVER_XY_MAX_MOVES = 35
+WRIST_HOVER_XY_RANGE_MM = 60.0
 # Check the effective servo pulses for small, fixed-base corrections.
 WRIST_XY_FINE_MOVE_MM = 1.0
 # Search neighboring PCA9685 ticks on the shoulder, elbow and wrist pitch for fine alignment.
@@ -60,10 +63,15 @@ WRIST_COARSE_STEP_MM = 0.5
 PICKUP_SAMPLE_FRAMES = 7
 PICKUP_MIN_STABLE_FRAMES = 3
 PICKUP_CENTER_JITTER_PX = 3.0
-WRIST_SETTLE_DISCARD_FRAMES = 4
-WRIST_SETTLE_MS = 350
+WRIST_SETTLE_DISCARD_FRAMES = 8
+WRIST_SETTLE_MS = 1000
 WRIST_XY_SETTLE_RETRIES = 2
-WRIST_XY_CONFIRM_MS = 1000
+WRIST_XY_CONFIRM_MS = 1500
+# An individual frame series can be stable while the arm is still creeping.
+WRIST_XY_SETTLE_WINDOWS = 3
+WRIST_XY_SETTLE_WINDOW_SPREAD_PX = 1.5
+WRIST_XY_SETTLE_POLL_MS = 200
+WRIST_XY_SETTLE_TIMEOUT_MS = 6000
 # Limit the taught-hover pick demo to its recorded pickup area.
 WRIST_TEACH_RANGE_MM = 15.0
 # Keep corrections local to each alignment and hand off only near the overhead target.
@@ -77,7 +85,7 @@ WRIST_TAG_ID = 5
 WRIST_TAG_MM = 20.0
 
 # Height of the camera lens above the table, measured with a tape
-CAMERA_HEIGHT_MM = 466.7
+CAMERA_HEIGHT_MM = 558.0
 
 # Marker family of every tag (ArUco_Board_Tags.pdf)
 ARUCO_DICTIONARY = "DICT_4X4_50"
@@ -96,9 +104,18 @@ GRIPPER_TAG_ID = 4
 # Black square size of the gripper tag, measured
 GRIPPER_TAG_MM = 18.0
 
-# From the tag surface to the middle of the jaws, along the gripper axis. The live 18 mm tag
-# was about 179 mm above the board at 18 degrees of tilt with the jaws measured at 85 mm.
+# Legacy tag-to-grip distance used by the existing PnP approach.
 TAG_TO_EFFECTOR_MM = 99.0
+# Approximate axial measurements for Inspect Overhead Pose, in (S6 µs, mm).
+# FK and its Z compensation refer to the closed measurement.
+TAG_TO_TCP_OPEN = (1100, 150.0)
+TAG_TO_TCP_CLOSED = (1564, 162.0)
+# Experimental Tag 4 ray estimate, restricted to this Hover (Z, pitch, roll)
+# and open S6 (pulse, axial distance). The heights are above the board at each FK X.
+EMPIRICAL_OVERHEAD_HOVER = (60.0, -75.0, -88.4)
+EMPIRICAL_OVERHEAD_OPEN = (1100, 145.0)
+EMPIRICAL_OVERHEAD_PITCH_DEG = -85.3
+EMPIRICAL_OVERHEAD_TAG_HEIGHT_BY_X_MM = {81: 215.0, 139: 210.0, 197: 209.0}
 # Grip-point coordinates in tag 4's frame. X is right, Y is up on the printed tag,
 # and Z comes out of the printed face. Verify this offset if the tag mount changes.
 TAG_GRIP_OFFSET_MM = (0.0, 0.0, -TAG_TO_EFFECTOR_MM)
@@ -126,17 +143,24 @@ BOARD_MOVED_PX = 10.0           # report a board move when its centre shifts mor
 # Overhead approach at a verified hover. Measure again after every correction.
 # Below this overhead error, a rough position estimate cannot guide a useful move.
 APPROACH_MIN_ERROR_MM = 1.0
+EMPIRICAL_APPROACH_MIN_ERROR_MM = 5.0
 APPROACH_STEP_MM = 4.0
 APPROACH_GAIN = 0.6
 APPROACH_MAX_MOVES = 15
 APPROACH_RANGE_MM = 60.0
+# Keep the overhead loop and its wrist acquisition at their existing cadence.
+APPROACH_SETTLE_MS = 350
+APPROACH_WRIST_DISCARD_FRAMES = 4
 # Retry a brief loss of the overhead gripper tag while the arm holds position.
 APPROACH_TAG_RETRIES = 4
 # Stop if a visible piece shifts this far from the saved approach target.
 APPROACH_TARGET_DRIFT_MM = 5.0
+# A much smaller view of the handle can have a misleading centroid when the gripper occludes it.
+APPROACH_VISIBLE_HANDLE_FRACTION = 0.8
 APPROACH_HEIGHT_TOLERANCE_MM = 15.0
-# Calibrated hover measured above the board. Model Z, pitch, roll, then measured jaw height.
-APPROACH_HOVER_HEIGHT_REFERENCE = (60.0, -75.0, -88.4, 85.0)
+# Re-measure with the current kinematics before setting this to (model Z, pitch, roll,
+# measured jaw height). None uses the current FK height for overhead validation.
+APPROACH_HOVER_HEIGHT_REFERENCE = None
 # Limit the physical tilt estimated from tag 4 during overhead tracking.
 APPROACH_MAX_TAG_TILT_DEG = 25.0
 # Allow for joint calibration and mounting error when comparing the tag normal with the wrist.

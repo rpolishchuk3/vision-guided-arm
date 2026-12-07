@@ -16,6 +16,7 @@ from vision.wrist_profile import WristColor
 class Piece:
     kind: str
     pixel: tuple[float, float]
+    area_px: float = 0.0
 
 
 class OrangeTargetUnavailable(ValueError):
@@ -305,29 +306,41 @@ def circle_mask(radius):
     return mask
 
 
+def _piece_body_masks(hsv):
+    red_low, red_high = (cv2.inRange(hsv, *limits) for limits in cfg.X_HSV_RANGES)
+    return cv2.bitwise_or(red_low, red_high), cv2.inRange(hsv, *cfg.O_HSV_RANGE)
+
+
+def _piece_kind(center, area, red, blue):
+    height, width = red.shape
+    radius = math.ceil(cfg.PIECE_COLOR_RADIUS_FACTOR * math.sqrt(area / math.pi))
+    x, y = map(round, center)
+    if x - radius < 0 or y - radius < 0 or x + radius >= width or y + radius >= height:
+        return None
+    region = np.s_[y - radius:y + radius + 1, x - radius:x + radius + 1]
+    disk = circle_mask(radius)
+    red_count = cv2.countNonZero(cv2.bitwise_and(red[region], disk))
+    blue_count = cv2.countNonZero(cv2.bitwise_and(blue[region], disk))
+    strongest = max(red_count, blue_count)
+    if strongest < cfg.PIECE_COLOR_FRACTION * cv2.countNonZero(disk) or strongest < 2 * min(red_count, blue_count):
+        return None
+    return "X" if red_count > blue_count else "O"
+
+
+def wrist_piece_kind(frame, component):
+    """Identify the body around a handle already found with the wrist HSV settings."""
+    masks = _piece_body_masks(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV))
+    return _piece_kind(component.center, component.area, *masks)
+
+
 def colored_pieces(frame):
     """Identify an overhead orange feature from the red or blue body around it."""
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-    red_low, red_high = (cv2.inRange(hsv, *limits) for limits in cfg.X_HSV_RANGES)
-    red = cv2.bitwise_or(red_low, red_high)
-    blue = cv2.inRange(hsv, *cfg.O_HSV_RANGE)
+    red, blue = _piece_body_masks(hsv)
     orange = cv2.inRange(hsv, cfg.PICKUP_HSV_LOW, cfg.PICKUP_HSV_HIGH)
-    height, width = hsv.shape[:2]
     pieces = []
-    for (u, v), area in orange_blobs(orange):
-        radius = math.ceil(cfg.PIECE_COLOR_RADIUS_FACTOR * math.sqrt(area / math.pi))
-        x, y = round(u), round(v)
-        if x - radius < 0 or y - radius < 0 or x + radius >= width or y + radius >= height:
-            continue
-        region = np.s_[y - radius:y + radius + 1, x - radius:x + radius + 1]
-        disk = circle_mask(radius)
-        red_count = cv2.countNonZero(cv2.bitwise_and(red[region], disk))
-        blue_count = cv2.countNonZero(cv2.bitwise_and(blue[region], disk))
-        strongest = max(red_count, blue_count)
-        if strongest < cfg.PIECE_COLOR_FRACTION * cv2.countNonZero(disk):
-            continue
-        if strongest < 2 * min(red_count, blue_count):
-            continue
-        kind = "X" if red_count > blue_count else "O"
-        pieces.append(Piece(kind, (u, v)))
+    for center, area in orange_blobs(orange):
+        kind = _piece_kind(center, area, red, blue)
+        if kind is not None:
+            pieces.append(Piece(kind, center, area))
     return pieces

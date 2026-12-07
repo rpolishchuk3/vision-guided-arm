@@ -13,17 +13,30 @@ TOOL_MM = 166
 # the offset is always perpendicular to the base heading. Measured, never fitted.
 LATERAL_TCP_OFFSET_MM = 10.3
 
+# Experimental TCP height correction measured in the center column at pitch -75°, roll -88.4°,
+# S6 1564 µs and zero hand-taught offsets. Keys are TCP X in the arm frame, not radial reach.
+# Between rows interpolate linearly. Beyond the measured range hold the nearest endpoint.
+Z_COMPENSATION_ENABLED = True
+Z_COMPENSATION_BY_ROW_MM = {81: 0.0, 139: 4.0, 197: 17.0}
+
 # Joint angle offsets in degrees. FK subtracts these offsets from the reference-relative angles.
 # S1 is from the hand-taught centre point (data/teach_points/run-20261206-171952.json).
 # S2 uses measured elbow heights of 199 mm at 1115 us and 214 mm at 1300 us.
 # At S2 1300 us and S3 1081 us, the gripper pitched down 58 degrees at S4 2384 us
 # and 50 degrees at 2300 us. Both readings give the same provisional S4 offset.
+# HAND_TAUGHT_JOINT_OFFSETS_DEG = {
+#     1: 6.448,       # base, the jaws landed to the right
+#     2: 11.2,        # shoulder
+#     3: 0.0,         # elbow, reset after the remount
+#     4: -11.3,       # wrist pitch
+#     5: 0.0,         # wrist roll is never changed
+# }
 HAND_TAUGHT_JOINT_OFFSETS_DEG = {
-    1: 6.448,       # base, the jaws landed to the right
-    2: 11.2,        # shoulder
-    3: 0.0,         # elbow, reset after the remount
-    4: -11.3,       # wrist pitch
-    5: 0.0,         # wrist roll is never changed
+    1: 0.0,
+    2: 0.0,
+    3: 0.0,
+    4: 0.0,
+    5: 0.0,
 }
 
 JOINTS = (1, 2, 3, 4, 5)

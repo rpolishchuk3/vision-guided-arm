@@ -1,11 +1,12 @@
 """Local camera settings and alignment taught at pickup hover."""
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 import json
 import math
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from config import geometry_config as geom
 from config.vision_config import PICKUP_COARSE_MIN_PIXELS, PICKUP_MIN_RADIUS_PX, WRIST_CAMERA_ABOVE_TCP_MM
 
 
@@ -35,11 +36,26 @@ class HoverPose:
     roll_deg: float
 
 
+def wrist_kinematics_signature():
+    """Identify the configured geometry and angle references used for Teach."""
+    rows = sorted(geom.Z_COMPENSATION_BY_ROW_MM.items()) if geom.Z_COMPENSATION_ENABLED else []
+    return json.dumps((
+        geom.BASE_HEIGHT_MM, geom.SHOULDER_OFFSET_MM, geom.UPPER_ARM_MM, geom.FOREARM_MM,
+        geom.TOOL_MM, geom.LATERAL_TCP_OFFSET_MM, geom.REFERENCE_PWM, geom.JOINT_DIRECTION,
+        geom.HAND_TAUGHT_JOINT_OFFSETS_DEG, rows,
+    ), sort_keys=True, separators=(",", ":"))
+
+
 @dataclass(frozen=True)
 class WristAlignment:
     hover: HoverPose
     mapping: tuple[tuple[float, float], tuple[float, float]]
     pickup_centroid: tuple[float, float] | None = None
+    kinematics_signature: str | None = field(default_factory=wrist_kinematics_signature)
+
+    @property
+    def matches_kinematics(self):
+        return self.kinematics_signature == wrist_kinematics_signature()
 
 
 @dataclass(frozen=True)
@@ -85,7 +101,10 @@ def read_alignment(saved, frame_size):
         width, height = frame_size
         if not 0 <= u < width or not 0 <= v < height:
             raise ValueError("Taught pickup centroid is outside the frame.")
-    return WristAlignment(HoverPose(tcp, pitch, roll), (first, second), centroid)
+    signature = saved.get("kinematics_signature")
+    if signature is not None and not isinstance(signature, str):
+        raise ValueError("Invalid wrist kinematics signature.")
+    return WristAlignment(HoverPose(tcp, pitch, roll), (first, second), centroid, signature)
 
 
 def load_wrist_profile(path=PROFILE_PATH):

@@ -122,7 +122,8 @@ def gripper_tag_position(camera, tag_corners):
     return camera.rotation.T @ (tag_center_camera - camera.translation)
 
 
-def locate_effector_from_tag_pose(camera, tag_corners, *, hover_limits=None, expected_normal=None):
+def locate_effector_from_tag_pose(camera, tag_corners, *, hover_limits=None, expected_normal=None,
+                                  grip_offset_mm=None):
     """Rotate the tag-to-grip offset and use the hover limits when supplied."""
     count, rotations, translations, errors = cv2.solvePnPGeneric(
         gripper_tag_points(), np.asarray(tag_corners, dtype=np.float64), camera.matrix, None,
@@ -131,7 +132,7 @@ def locate_effector_from_tag_pose(camera, tag_corners, *, hover_limits=None, exp
         raise ValueError("Could not resolve tag 4's pose.")
 
     candidates = []
-    offset = np.asarray(cfg.TAG_GRIP_OFFSET_MM, dtype=np.float64)
+    offset = np.asarray(cfg.TAG_GRIP_OFFSET_MM if grip_offset_mm is None else grip_offset_mm, dtype=np.float64)
     for rotation_vector, translation, error in zip(rotations, translations, errors.ravel()):
         tag_rotation = cv2.Rodrigues(rotation_vector)[0]
         tag_center = translation.ravel()
@@ -207,22 +208,29 @@ def locate_effector(camera, tag_corners):
     return Effector(board_x, board_y, height, pixel)
 
 
-def locate_effector_at_height(camera, tag_corners, height_mm):
-    """Use wrist height to intersect the overhead gripper-tag ray."""
+def project_gripper_tag_to_height(camera, tag_corners, tag_height_mm):
+    """Board XY of the center of tag 4, given its height above the board."""
     # The diagonals intersect at the projected centre even under perspective.
     corners = np.column_stack((tag_corners, np.ones(4)))
     center = np.cross(np.cross(corners[0], corners[2]), np.cross(corners[1], corners[3]))
     if abs(center[2]) < 1e-9:
         return None
 
-    tag_height = height_mm + cfg.TAG_TO_EFFECTOR_MM
-    if tag_height >= abs(camera.position[2, 0]):
+    if tag_height_mm >= abs(camera.position[2, 0]):
         return None
     u, v = center[:2] / center[2]
     ray = camera.rotation.T @ np.linalg.solve(camera.matrix, [u, v, 1.0])
     if camera.up_sign * ray[2] >= -1e-9:
         return None
 
-    x, y = point_below(camera, u, v, tag_height)
+    return point_below(camera, u, v, tag_height_mm)
+
+
+def locate_effector_at_height(camera, tag_corners, height_mm):
+    """Use wrist height to intersect the overhead gripper-tag ray."""
+    tag_xy = project_gripper_tag_to_height(camera, tag_corners, height_mm + cfg.TAG_TO_EFFECTOR_MM)
+    if tag_xy is None:
+        return None
+    x, y = tag_xy
     pixel = project_board_point(camera, x, y, height_mm)
     return Effector(x, y, height_mm, pixel)

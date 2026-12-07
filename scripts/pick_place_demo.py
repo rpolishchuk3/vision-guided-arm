@@ -120,8 +120,9 @@ def main(argv=None):
         except (OSError, ValueError) as exc:
             print("Cannot load wrist Teach. " + str(exc))
             return 1
-        if profile is None or profile.alignment is None or profile.alignment.pickup_centroid is None:
-            print("Finish wrist Teach in Robot Arm Control before using --taught-hover.")
+        if (profile is None or profile.alignment is None or profile.alignment.pickup_centroid is None
+                or not profile.alignment.matches_kinematics):
+            print("Finish wrist Teach for the current kinematics in Robot Arm Control before using --taught-hover.")
             return 1
         print("Check wrist camera hover at x {:.1f} y {:.1f} mm.".format(*pick_xy))
     else:

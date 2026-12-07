@@ -3,15 +3,17 @@ from pathlib import Path
 import runpy
 import sys
 import unittest
+from unittest.mock import patch
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
-from config.geometry_config import (BASE_HEIGHT_MM, FOREARM_MM, HAND_TAUGHT_JOINT_OFFSETS_DEG, JOINTS,
+from config import geometry_config as geom
+from config.geometry_config import (BASE_HEIGHT_MM, FOREARM_MM, JOINTS,
                                     LATERAL_TCP_OFFSET_MM, REFERENCE_PWM, TOOL_MM, UPPER_ARM_MM)
 from robot.joint_calibration import load_calibrations
-from robot.kinematics import ArmKinematics
+from robot.kinematics import ArmKinematics, z_compensation_mm
 from vision.overhead_pickup import grip_point_from_arm_plane
 from robot.kinematics import forward_kinematics as offset_forward_kinematics
 
@@ -32,6 +34,7 @@ NO_OFFSETS = (0.0, 0.0, 0.0, 0.0, 0.0)
 REACH = UPPER_ARM_MM + FOREARM_MM + TOOL_MM
 
 
+@patch.object(geom, 'Z_COMPENSATION_ENABLED', False)
 class KinematicsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -250,10 +253,39 @@ class LateralOffsetTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'sideways grip offset'):
             self.model(10.3).inverse_kinematics(5.0, 5.0, 300.0, 90.0)
 
+    @patch.object(geom, 'Z_COMPENSATION_ENABLED', True)
+    def test_row_compensation_round_trip_depends_only_on_x(self):
+        arm = ArmKinematics(self.calibrations, self.limits)
+        self.assertEqual(arm.hand_offsets, NO_OFFSETS)
+        for x, compensation in ((60, 0), (81, 0), (110, 2), (139, 4), (168, 10.5), (197, 17), (210, 17)):
+            with self.subTest(x=x):
+                self.assertEqual(z_compensation_mm(x), compensation)
+                for y in (0, 20):
+                    solution = arm.inverse_kinematics(x, y, 40, -75, -88.4)[0]
+                    corrected = arm.forward_pwm(solution.pwm)
+                    with patch.object(geom, 'Z_COMPENSATION_ENABLED', False):
+                        raw = offset_forward_kinematics(solution.angles_deg)
+                        uncorrected = arm.forward_pwm(solution.pwm)
+                    self.assertAlmostEqual(raw.tcp[2], 40 + compensation)
+                    self.assertLess(math.dist(corrected.tcp, (x, y, 40)), self.PWM_ROUNDING_MM)
+                    self.assertEqual(corrected.joints['S4'], uncorrected.joints['S4'])
 
+    @patch.object(geom, 'Z_COMPENSATION_ENABLED', True)
+    def test_compensated_table_check_catches_dip_during_base_rotation(self):
+        arm = self.model(10.3)
+        with patch.object(geom, 'Z_COMPENSATION_ENABLED', False):
+            pose = arm.inverse_kinematics(210, -10.3, 24, -75, -88.4)[0]
+            start = arm.angles_to_pwm((-40, *pose.angles_deg[1:]))
+            end = arm.angles_to_pwm((40, *pose.angles_deg[1:]))
+            arm.validate_path(start, end)
+        arm.check_table(arm.forward_pwm(start))
+        arm.check_table(arm.forward_pwm(end))
+        with self.assertRaisesRegex(ValueError, 'TCP goes below'):
+            arm.validate_path(start, end)
 
+@patch.object(geom, 'Z_COMPENSATION_ENABLED', False)
 class HandTaughtOffsetTests(unittest.TestCase):
-    """Check that the measured joint offsets are used in both FK and IK."""
+    """Check the optional joint offsets against the earlier hand-taught measurements."""
 
     TARGET = (139.0, 0.0, 45.0)
     PITCH = -77.7
@@ -261,6 +293,7 @@ class HandTaughtOffsetTests(unittest.TestCase):
     ORIGINAL_HAND_PWM = (1519, 1382, 2522, 2235, 982)
     IK_PWM = (1447, 1366, 1504, 2235, 982)
     CORRECTED_PWM = (1519, 1486, 1504, 2353, 982)
+    OFFSETS = (6.448, 11.2, 0.0, -11.3, 0.0)
 
     @classmethod
     def setUpClass(cls):
@@ -270,12 +303,12 @@ class HandTaughtOffsetTests(unittest.TestCase):
             cls.limits[joint] = (servo['min_us'], servo['max_us'])
         cls.calibrations = load_calibrations()
         cls.plain = ArmKinematics(cls.calibrations, cls.limits, joint_offsets_deg=NO_OFFSETS)
-        cls.taught = ArmKinematics(cls.calibrations, cls.limits)
+        cls.taught = ArmKinematics(cls.calibrations, cls.limits, joint_offsets_deg=cls.OFFSETS)
 
     def test_base_offset_is_the_hand_minus_ik_angle(self):
         hand = self.plain.pwm_to_angles(self.ORIGINAL_HAND_PWM)
         commanded = self.plain.pwm_to_angles(self.ORIGINAL_IK_PWM)
-        self.assertAlmostEqual(HAND_TAUGHT_JOINT_OFFSETS_DEG[1], hand[0] - commanded[0], delta=0.001)
+        self.assertAlmostEqual(self.OFFSETS[0], hand[0] - commanded[0], delta=0.001)
 
     def test_fk_matches_measured_elbow_heights_and_gripper_pitches(self):
         first = self.taught.forward_pwm((1648, 1115, 1081, 2384, 1000))
