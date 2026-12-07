@@ -10,6 +10,7 @@ if not __package__:
 
 from gui.cartesian_control import CartesianControl
 from gui.joint_controls import JointControlApp
+from gui.teach_replay import TeachReplay
 from gui.wrist_servo import WristServo
 from gui.window_layout import enlarge_and_center
 from robot.joint_calibration import ANGLE_JOINTS
@@ -18,6 +19,8 @@ from robot.pick_place import verified_park_pose
 
 
 class App(JointControlApp):
+    teach_replay = None
+
     def __init__(self, root):
         self.await_pose = False
         self.parking = False
@@ -31,6 +34,8 @@ class App(JointControlApp):
         self.cartesian.pack(fill='x', pady=(0, 12))
         self.wrist = WristServo(self.extra_panel, self)
         self.wrist.pack(fill='x', pady=(0, 12))
+        self.teach_replay = TeachReplay(self.extra_panel, self)
+        self.teach_replay.pack(fill='x', pady=(0, 8))
         self.park_button = ttk.Button(self.bottom, text='Park & Disable PWM', command=self.park, state='disabled')
         self.park_button.pack(side='left')
         self.copy = ttk.Button(self.bottom, text='Copy current pose', command=self.copy_pose, state='disabled')
@@ -46,7 +51,11 @@ class App(JointControlApp):
 
     @property
     def motion_locked(self):
-        return self.parking or self.syncing
+        return self.parking or self.syncing or self.teach_replay_active
+
+    @property
+    def teach_replay_active(self):
+        return self.teach_replay is not None and self.teach_replay.active
 
     @property
     def pick_lift_active(self):
@@ -67,6 +76,11 @@ class App(JointControlApp):
 
     def on_event(self, event):
         kind = event['type']
+        teach = self.teach_replay
+        if self.teach_replay_active and kind == 'disconnected':
+            teach.transport_lost(event['message'])
+        elif self.teach_replay_active and kind == 'hello':
+            teach.transport_lost('The controller restarted during Teach & Replay.')
         if kind == 'connected' or (kind == 'state' and event['pulse'] is None):
             self.wrist.forget_s1_direction()
             if kind == 'state':
@@ -74,6 +88,8 @@ class App(JointControlApp):
         elif self.pick_lift_active and kind in ('error', 'hello'):
             self.wrist.stop(event['message'] if kind == 'error' else 'The controller restarted.')
         super().on_event(event)
+        if self.teach_replay_active and kind in ('state', 'error'):
+            teach.motion_event(event)
         if kind == 'state' and self.pick_lift_active and int(event['motor']) == GRIPPER_MOTOR:
             self.wrist.pick_lift.gripper_event(event)
 
@@ -86,6 +102,9 @@ class App(JointControlApp):
 
     def on_robot_event(self, event):
         kind = event['type']
+        if self.teach_replay_active and kind in ('sync', 'pose'):
+            self.teach_replay.motion_event(event)
+            return
         if kind == 'capability':
             self.on_view_changed()
         elif kind == 'park':
@@ -109,6 +128,8 @@ class App(JointControlApp):
         self.park_button.config(state='normal' if enabled and self.park_supported else 'disabled')
         self.copy.config(state='normal' if enabled else 'disabled')
         self.cartesian.refresh()
+        if self.teach_replay is not None:
+            self.teach_replay.refresh()
 
     def set_parking(self, active):
         self.parking = active
@@ -219,6 +240,8 @@ class App(JointControlApp):
             self.status.set(message)
 
     def copy_pose(self):
+        if self.manual_motion_locked or self.await_pose:
+            return
         self.clear_pending()
         if any(r['busy'] or r['awaiting'] for r in self.rows.values()):
             self.status.set('Wait until all joints finish moving, then copy the pose.'); return
@@ -227,6 +250,9 @@ class App(JointControlApp):
     def control(self, *, hold):
         if not hold:
             self.wrist.forget_s1_direction()
+        if self.teach_replay_active:
+            self.teach_replay.stop('Stopped by operator.', hold=hold)
+            return
         if self.pick_lift_active:
             self.wrist.stop('Cancelled by the operator.', hold_for_pick=False)
         else:
