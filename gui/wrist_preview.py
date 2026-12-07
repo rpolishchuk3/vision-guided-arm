@@ -15,14 +15,14 @@ from vision.viewer import GREEN, YELLOW, FrameSource, draw_pickup_alignment
 from vision.wrist_profile import load_wrist_color, load_wrist_profile, save_wrist_color, save_wrist_profile
 
 
-def xy_measurement_text(history, pickup):
+def xy_measurement_text(history, pickup, unavailable=''):
     component = history.component
     area = component.area if component is not None else 0
     center, deviation = history.estimate()
     observed = '–'
     if component is not None and history.candidates:
         observed = f'{component.center[0]:.1f}, {component.center[1]:.1f} px'
-    reference = 'Teach required' if pickup is None else f'{pickup[0]:.1f}, {pickup[1]:.1f} px'
+    reference = (unavailable or 'Teach required') if pickup is None else f'{pickup[0]:.1f}, {pickup[1]:.1f} px'
     error = '–'
     if pickup is not None and center is not None:
         du, dv = pickup[0] - center[0], pickup[1] - center[1]
@@ -36,7 +36,7 @@ def xy_measurement_text(history, pickup):
 class WristPreview(tk.Toplevel):
     def __init__(self, panel, camera):
         self.color = load_wrist_color(camera)
-        self.source = FrameSource(camera, frame_size=panel.frame_size)
+        self.source = FrameSource(camera, frame_size=panel.frame_size, wrist=True)
         try:
             super().__init__(panel)
         except tk.TclError:
@@ -119,7 +119,7 @@ class WristPreview(tk.Toplevel):
             if self.panel.camera_index() != self.camera:
                 raise ValueError('Wrist settings changed. Reopen Preview wrist to apply them.')
             frame = self.source.read()
-            pickup = self.panel.pickup_centroid
+            pickup, unavailable = self.panel.preview_reference()
             self.panel.validate_wrist_frame(frame, pickup)
             mask = wrist_xy_mask(frame, color=self.color)
             rows = self.panel.app.rows
@@ -150,18 +150,18 @@ class WristPreview(tk.Toplevel):
                         status = 'Orange centroid stable. Show the whole handle for final XY alignment.'
                     elif pickup is None:
                         color = GREEN
-                        status = 'Orange centroid stable. Center the jaws over the handle and click Teach.'
+                        status = unavailable or 'Orange centroid stable. Center the jaws over the handle and click Teach.'
                     else:
                         color = GREEN
                         error = math.dist(center, pickup)
                         if error <= cfg.WRIST_XY_ALIGNMENT_PX:
-                            status = f'XY alignment complete within {error:.1f} px.'
+                            status = 'Orange center is within XY tolerance.'
                         else:
                             status = 'Orange centroid stable. XY not aligned.'
                 except ValueError as exc:
                     status = str(exc)
                 rim_status = self.z_rim_status(frame)
-            pixel_status = xy_measurement_text(self.history, pickup)
+            pixel_status = xy_measurement_text(self.history, pickup, 'Unavailable at this pose' if unavailable else '')
             if self.pixel_notice:
                 pixel_status += '\n' + self.pixel_notice
             self.pixel_status.configure(text=pixel_status)

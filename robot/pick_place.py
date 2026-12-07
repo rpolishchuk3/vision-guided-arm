@@ -24,6 +24,7 @@ import numpy as np
 
 from config import geometry_config as geom
 from config import motion_config as cfg
+from config.vision_config import WRIST_TEACH_RANGE_MM
 from robot.joint_calibration import load_calibrations
 from robot.kinematics import ArmKinematics
 from vision import board as board_geometry
@@ -91,6 +92,16 @@ def park_pwm():
     for motor in geom.JOINTS:
         pulses.append(park[motor])
     return tuple(pulses)
+
+
+def verified_park_pose(reported):
+    """Require the connected firmware and the desktop configuration to agree on park."""
+    if reported is None:
+        raise PlanError("The ESP32 did not report its park pose.")
+    park = read_servo_config()["PARK_POSITION"]
+    if reported != tuple(park[i] for i in range(1, 7)):
+        raise PlanError("The ESP32 park pose differs from the desktop configuration.")
+    return reported
 
 
 def pitch_candidates():
@@ -376,16 +387,16 @@ class _Planner:
     def angles(self):
         return self.kinematics.pwm_to_angles(self.pwm)
 
-    def add_move(self, label, xyz, pitch, roll, solution, vertical):
-        waypoint = Waypoint(label, tuple(xyz), pitch, roll, solution.pwm, vertical)
+    def add_move(self, label, xyz, pitch, roll, pwm, vertical):
+        waypoint = Waypoint(label, tuple(xyz), pitch, roll, pwm, vertical)
         if vertical:
             # Descents and lifts only need the table check. They go below the transit height on purpose.
             try:
-                self.kinematics.validate_path(self.pwm, solution.pwm)
+                self.kinematics.validate_path(self.pwm, pwm)
             except ValueError as exc:
                 raise PlanError("{}: {}".format(label, exc)) from exc
         else:
-            check_transit(self.kinematics, self.pwm, solution.pwm, label)
+            check_transit(self.kinematics, self.pwm, pwm, label)
 
         self.plan.steps.append(waypoint)
         for key, badness, message in pose_warnings(self.kinematics, waypoint):
@@ -393,7 +404,7 @@ class _Planner:
             previous = self.worst_warnings.get(key)
             if previous is None or badness > previous[0]:
                 self.worst_warnings[key] = (badness, message)
-        self.pwm = solution.pwm
+        self.pwm = pwm
 
     def add_gripper(self, label, action):
         self.plan.steps.append(GripperStep(label, action))
@@ -401,13 +412,13 @@ class _Planner:
     def add_ready(self):
         x, y = board_geometry.board_to_arm(cfg.READY_BOARD_MM[0], cfg.READY_BOARD_MM[1])
 
-        # Straight down, so the current roll is kept and S5 does not move
-        solution = solve_pose(self.kinematics, x, y, cfg.READY_Z_MM, cfg.PREFERRED_PITCH_DEG, None, self.angles())
+        # Keep the current wrist roll during the transit pose.
+        solution = solve_pose(self.kinematics, x, y, cfg.READY_Z_MM, cfg.READY_PITCH_DEG, None, self.angles())
         if solution is None:
-            raise PlanError("The ready pose ({:.0f}, {:.0f}, {:.0f}) mm is out of reach. Lower READY_Z_MM.".format(
-                x, y, cfg.READY_Z_MM))
-        self.add_move("ready above the board", (x, y, cfg.READY_Z_MM), cfg.PREFERRED_PITCH_DEG,
-                      solution.angles_deg[4], solution, False)
+            raise PlanError("The ready pose ({:.0f}, {:.0f}, {:.0f}) mm at pitch {:.0f} degrees is out of reach. "
+                            "Check READY_Z_MM and READY_PITCH_DEG.".format(x, y, cfg.READY_Z_MM, cfg.READY_PITCH_DEG))
+        self.add_move("ready above the board", (x, y, cfg.READY_Z_MM), cfg.READY_PITCH_DEG,
+                      solution.angles_deg[4], solution.pwm, False)
 
     def add_visit(self, name, x, y, bottom_z_for, action):
         """Hover above (x, y), descend, run the gripper action, and lift back up.
@@ -417,20 +428,44 @@ class _Planner:
 
         hover_z, hover_solution = column[0]
         roll = hover_solution.angles_deg[4]
-        self.add_move("hover above " + name, (x, y, hover_z), pitch, roll, hover_solution, False)
+        self.add_move("hover above " + name, (x, y, hover_z), pitch, roll, hover_solution.pwm, False)
 
         # Down in short vertical steps
         for z, solution in column[1:]:
-            self.add_move("descend above " + name, (x, y, z), pitch, roll, solution, True)
+            self.add_move("descend above " + name, (x, y, z), pitch, roll, solution.pwm, True)
 
         self.add_gripper(action + " at " + name, action)
 
         # Back up through the same poses, so the lift is as vertical as the descent
         for z, solution in reversed(column[:-1]):
-            self.add_move("lift above " + name, (x, y, z), pitch, roll, solution, True)
+            self.add_move("lift above " + name, (x, y, z), pitch, roll, solution.pwm, True)
 
         bottom_z = column[-1][0]
         return pitch, hover_solution, bottom_z
+
+
+def plan_taught_pickup_hover(kinematics, start_pwm, pick_xy, hover):
+    """Approach a piece using the saved wrist camera height, pitch, and roll."""
+    if math.dist(pick_xy, hover.tcp[:2]) > WRIST_TEACH_RANGE_MM:
+        raise PlanError(f"Pick point is outside the {WRIST_TEACH_RANGE_MM:g} mm wrist Teach radius.")
+    planner = _Planner(kinematics, start_pwm)
+    planner.add_ready()
+    ready_angles = planner.angles()
+    try:
+        taught_roll_pwm = kinematics.angles_to_pwm((*ready_angles[:4], hover.roll_deg))[4]
+    except ValueError as exc:
+        raise PlanError("The taught wrist roll is outside the current joint limits.") from exc
+    if planner.pwm[4] != taught_roll_pwm:
+        ready = planner.plan.steps[-1]
+        planner.add_move("set the taught wrist roll above the board", ready.xyz, ready.pitch_deg,
+                         hover.roll_deg, (*ready.pwm[:4], taught_roll_pwm), False)
+
+    xyz = (*pick_xy, hover.tcp[2])
+    solution = solve_pose(kinematics, *xyz, hover.pitch_deg, hover.roll_deg, planner.angles())
+    if solution is None:
+        raise PlanError("The pickup point is unreachable at the taught hover height and orientation.")
+    planner.add_move("taught hover above the piece", xyz, hover.pitch_deg, hover.roll_deg, solution.pwm, False)
+    return planner.finish()
 
 
 def plan_pick_place(kinematics, start_pwm, pick_xy, place_xy):

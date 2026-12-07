@@ -14,6 +14,7 @@ class CartesianControl(ttk.LabelFrame):
         self.app = app
         self.solution = None
         self.preview_start = None
+        self.current_pose = None
         self.estimate = tk.StringVar(value='Current estimate unavailable. Connect to load joint limits.')
         self.result = tk.StringVar(value='Enter a target. Leave roll blank to keep the current roll.')
         ttk.Label(self, textvariable=self.estimate).pack(anchor='w')
@@ -56,6 +57,7 @@ class CartesianControl(ttk.LabelFrame):
         return pwm if None not in pwm else None
 
     def refresh(self):
+        self.current_pose = None
         available = self.app.ready and not self.app.motion_locked
         self.calculate_button.config(state='normal' if available else 'disabled')
         start = self.settled_pwm()
@@ -75,6 +77,7 @@ class CartesianControl(ttk.LabelFrame):
         except ValueError as exc:
             self.estimate.set('Current estimate unavailable. ' + str(exc))
             return
+        self.current_pose = pose
         self.estimate.set('Current estimate  X {:.1f}   Y {:.1f}   Z {:.1f} mm   |   Pitch {:.1f}°   Roll {:.1f}°'.format(
             *pose.tcp, pose.pitch_deg, pose.roll_deg))
 

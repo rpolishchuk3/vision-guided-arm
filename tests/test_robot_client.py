@@ -71,11 +71,14 @@ class ClientTests(unittest.TestCase):
     def test_routes_shared_commands_and_replies(self):
         self.handshake('park', 'sync')
         self.port.written.clear()
+        self.assertFalse(self.client.park([1500] * 6))
+        self.feed(['pk', 2400, 1003, 1000, 2318, 1500, 1100])
+        self.assertEqual(self.client.park_pose, (2400, 1003, 1000, 2318, 1500, 1100))
         self.assertTrue(self.client.enable(2, 1500))
         self.assertTrue(self.client.move(2, 1550))
         self.assertTrue(self.client.disable(2))
         self.assertTrue(self.client.request_pose())
-        self.assertTrue(self.client.park())
+        self.assertTrue(self.client.park([1500] * 6))
         self.assertTrue(self.client.move_group([1500] * 5, [1600] * 5))
         self.feed(['s', 2, 1550, False], ['p', 1500, 1550, 1500, 1500, 1500, None], ['sync', 'done'])
         self.assertEqual(self.events[-3], dict(type='state', motor=2, pulse=1550, busy=False))
@@ -83,12 +86,14 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(self.events[-1], dict(type='sync', stage='done', motors=[]))
         self.client.disconnect()
         self.assertEqual(self.port.written, [
-            b'enable 2 1500\n', b'move 2 1550\n', b'off 2\n', b'pose\n', b'park\n',
+            b'enable 2 1500\n', b'move 2 1550\n', b'off 2\n', b'pose\n',
+            b'park 1500 1500 1500 1500 1500 1500 2400 1003 1000 2318 1500 1100\n',
             b'sync 1500 1500 1500 1500 1500 1600 1600 1600 1600 1600\n', b'hold\n',
         ])
         self.assertFalse(self.port.is_open)
         self.assertFalse(self.client.ready)
         self.assertFalse(self.client.capabilities)
+        self.assertIsNone(self.client.park_pose)
 
     def test_bootstrap_and_old_bridge_keep_manual_control_available(self):
         self.port.incoming.extend(b'>>> ')
@@ -97,7 +102,7 @@ class ClientTests(unittest.TestCase):
         self.assertIn(b"'/robot_arm'", self.port.written[0])
         self.assertIn(b"'slider_control_v2.py'", self.port.written[0])
         self.handshake()
-        self.assertFalse(self.client.park())
+        self.assertFalse(self.client.park([1500] * 6))
         self.assertFalse(self.client.move_group([1500] * 5, [1600] * 5))
         self.assertTrue(self.client.hold())
         self.assertTrue(self.client.stop())

@@ -1,18 +1,30 @@
 """Arm geometry, in millimeters, and the horizontal joint reference."""
 
 # Measured axis centre to axis centre
-BASE_HEIGHT_MM = 115        # table to the shoulder axis
+BASE_HEIGHT_MM = 116        # table to the shoulder axis
 SHOULDER_OFFSET_MM = 0      # the shoulder axis is directly above the base axis
-UPPER_ARM_MM = 110          # shoulder axis to elbow axis
+UPPER_ARM_MM = 104          # shoulder axis to elbow axis
 FOREARM_MM = 100            # elbow axis to wrist pitch axis
-# Wrist pitch axis to the grip point, measured with the gripper pointing down on a real grasp:
-# wrist axis 125 mm above the table, middle of the jaw pad contact on the cylinder 12 mm above it
-TOOL_MM = 113
+# Centre of the S4 wrist-pitch axis to the middle of the gripper pads (TCP).
+TOOL_MM = 166
 # Sideways offset of the grip point from the arm plane (the vertical plane through the base axis
 # along the base heading), measured on the hardware. Positive means the grip point is to the
 # RIGHT of the arm plane, looking from the base outward along the arm. The wrist roll is fixed, so
 # the offset is always perpendicular to the base heading. Measured, never fitted.
 LATERAL_TCP_OFFSET_MM = 10.3
+
+# Joint angle offsets in degrees. FK subtracts these offsets from the reference-relative angles.
+# S1 is from the hand-taught centre point (data/teach_points/run-20261206-171952.json).
+# S2 uses measured elbow heights of 199 mm at 1115 us and 214 mm at 1300 us.
+# At S2 1300 us and S3 1081 us, the gripper pitched down 58 degrees at S4 2384 us
+# and 50 degrees at 2300 us. Both readings give the same provisional S4 offset.
+HAND_TAUGHT_JOINT_OFFSETS_DEG = {
+    1: 6.448,       # base, the jaws landed to the right
+    2: 11.2,        # shoulder
+    3: 0.0,         # elbow, reset after the remount
+    4: -11.3,       # wrist pitch
+    5: 0.0,         # wrist roll is never changed
+}
 
 JOINTS = (1, 2, 3, 4, 5)
 # Pulses of the reference pose, where every kinematic angle is zero: base aimed at +x (the board
@@ -21,10 +33,10 @@ JOINTS = (1, 2, 3, 4, 5)
 # reference pulse, so only angle differences from the curve are used and its absolute labels do not
 # matter. Measured in the straight-up pose (upper arm and forearm vertical, gripper in line):
 # base 1400 aims at the board centre. The shoulder curve puts 180 degrees (horizontal) at 430 and
-# 90 degrees at 1390, matching the 1400 measured vertical within 1 degree. The elbow is straight at
-# 1500 and the wrist is in line with the forearm at 1500. The roll zero, 2031 us, is above the
-# wrist roll firmware limit of 1500 us, so the kinematic roll range is negative.
-REFERENCE_PWM = {1: 1400, 2: 430, 3: 1500, 4: 1500, 5: 2031}
+# 90 degrees at 1390, matching the 1400 measured vertical within 1 degree. After remounting S3,
+# the elbow is approximately straight at 500 us. The wrist is in line with the forearm at 1500 us.
+# The 2031 us roll zero is above the firmware limit of 1500 us, so the kinematic roll range is negative.
+REFERENCE_PWM = {1: 1400, 2: 430, 3: 500, 4: 1500, 5: 2031}
 JOINT_DIRECTION = {
     1: 1,
     2: -1,

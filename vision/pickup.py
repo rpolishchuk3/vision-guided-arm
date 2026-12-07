@@ -22,6 +22,10 @@ class OrangeTargetUnavailable(ValueError):
     """The wrist could not measure a stable orange center."""
 
 
+class OrangeTargetUnstable(OrangeTargetUnavailable):
+    """One orange target is visible, but its center needs more time to settle."""
+
+
 @dataclass(frozen=True)
 class OrangeComponent:
     center: tuple[float, float]
@@ -65,10 +69,10 @@ class WristCentroidWindow:
         if not self.samples:
             raise OrangeTargetUnavailable('Orange target not detected.')
         if len(self.samples) < cfg.PICKUP_MIN_STABLE_FRAMES:
-            raise OrangeTargetUnavailable('Orange centroid detected but unstable. Waiting for more consecutive frames.')
+            raise OrangeTargetUnstable('Orange centroid detected but unstable. Waiting for more consecutive frames.')
         center, deviation = self.estimate()
         if deviation > cfg.PICKUP_CENTER_JITTER_PX:
-            raise OrangeTargetUnavailable(f'Orange centroid detected but unstable. Deviation {deviation:.1f} px.')
+            raise OrangeTargetUnstable(f'Orange centroid detected but unstable. Deviation {deviation:.1f} px.')
         return center
 
 

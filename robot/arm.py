@@ -14,7 +14,7 @@ from robot.client import JOINT_COUNT, RobotClient
 from robot.gripper import GRIPPER_MOTOR, firmware_limit_message, load_gripper_calibration
 from robot.joint_calibration import load_calibrations
 from robot.kinematics import ArmKinematics
-from robot.pick_place import read_servo_config
+from robot.pick_place import PlanError, verified_park_pose
 
 
 # Sync and park replies from the bridge that mean the motion did not happen or was cut short
@@ -24,6 +24,7 @@ FAILED_STAGES = {
     "limits": "a target is outside the PWM limits",
     "start": "the starting pulses did not match the controller",
     "invalid": "a park pulse is outside the PWM limits",
+    "preflight": "the controller rejected the verified park pose",
     "held": "motion was held",
     "stopped": "motion was stopped and PWM disabled",
 }
@@ -166,22 +167,19 @@ class Arm:
             self.say("All motors are already enabled.")
             return
 
-        park = read_servo_config()["PARK_POSITION"]
-        self.say("These motors are off and will be enabled:")
-        for motor in off:
-            self.say("  motor {} ({}): park pulse {} us".format(motor, self.motors[motor]["name"], park[motor]))
-
-        answer = self.ask("Is the arm physically in the park pose? [y/N] ").strip().lower()
-        chosen = {}
-        if answer == "y":
-            for motor in off:
-                chosen[motor] = park[motor]
+        try:
+            park = verified_park_pose(self.client.park_pose)
+        except PlanError as exc:
+            self.say(str(exc))
         else:
-            self.say("Enter the pulse closest to where each joint is now (q to cancel).")
+            self.say("These motors are off:")
             for motor in off:
-                chosen[motor] = self._ask_pulse(motor)
-
-        self.enable(chosen)
+                self.say("  motor {} ({}): park pulse {} us".format(motor, self.motors[motor]["name"], park[motor - 1]))
+            if self.ask("Is the arm physically in the park pose? [y/N] ").strip().lower() == "y":
+                self.enable({motor: park[motor - 1] for motor in off})
+                return
+        self.say("Enter the pulse closest to where each joint is now (q to cancel).")
+        self.enable({motor: self._ask_pulse(motor) for motor in off})
 
     def _ask_pulse(self, motor):
         low, high = self.limits(motor)
@@ -327,8 +325,17 @@ class Arm:
     def park(self):
         """Move to the park pose. The bridge then disables PWM."""
 
-        if not self.client.park():
-            raise ArmError("This bridge cannot park.")
+        try:
+            target = verified_park_pose(self.client.park_pose)
+            start = self.joint_pwm()
+            self.kinematics.validate_path(start, target[:len(start)])
+        except ValueError as exc:
+            raise ArmError("Parking blocked. " + str(exc)) from exc
+        gripper = self.pulses[GRIPPER_MOTOR]
+        if gripper is None:
+            raise ArmError("Parking blocked. The gripper motor is off.")
+        if not self.client.park((*start, gripper)):
+            raise ArmError("Could not send the verified park command.")
 
         def park_finished(event):
             return event is not None and event["type"] == "park" and event["stage"] not in ("moving", "settling")

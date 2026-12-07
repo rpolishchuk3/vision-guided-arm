@@ -48,8 +48,12 @@ PICKUP_COARSE_MIN_PIXELS = 200
 PICKUP_WRIST_CORE_RADIUS_FRACTION = 0.12
 PICKUP_WRIST_CORE_RADIUS_PX = 2  # When a color sample is saved without a handle radius.
 PICKUP_XY_CORE_RADIUS_PX = 3  # Remove narrow strips at the native wrist resolution.
-WRIST_XY_ALIGNMENT_PX = 3.0
+WRIST_XY_ALIGNMENT_PX = 4.0
 WRIST_XY_MAX_MOVES = 8
+# Check the effective servo pulses for small, fixed-base corrections.
+WRIST_XY_FINE_MOVE_MM = 1.0
+# Search neighboring PCA9685 ticks on the shoulder, elbow and wrist pitch for fine alignment.
+WRIST_XY_FINE_TICK_RADIUS = (2, 2, 1)
 WRIST_BACKLASH_PROBE_MM = 1.0
 WRIST_COARSE_STEP_MM = 0.5
 # Require repeated observations of one center at a settled arm pose.
@@ -57,8 +61,13 @@ PICKUP_SAMPLE_FRAMES = 7
 PICKUP_MIN_STABLE_FRAMES = 3
 PICKUP_CENTER_JITTER_PX = 3.0
 WRIST_SETTLE_DISCARD_FRAMES = 4
-# Keep the wrist XY mapping local to where it was taught.
+WRIST_SETTLE_MS = 350
+WRIST_XY_SETTLE_RETRIES = 2
+WRIST_XY_CONFIRM_MS = 1000
+# Limit the taught-hover pick demo to its recorded pickup area.
 WRIST_TEACH_RANGE_MM = 15.0
+# Keep corrections local to each alignment and hand off only near the overhead target.
+WRIST_XY_RANGE_MM = 15.0
 # Size and refresh interval for the teaching preview inside Robot Arm Control.
 WRIST_PREVIEW_MAX_PX = 480
 WRIST_PREVIEW_INTERVAL_MS = 100
@@ -87,10 +96,9 @@ GRIPPER_TAG_ID = 4
 # Black square size of the gripper tag, measured
 GRIPPER_TAG_MM = 18.0
 
-# Measured: from the gripper tag's surface to the middle of the effector (the point between
-# the jaws that the arm positions), along the gripper with the jaws closed on a piece. Tag top
-# 171 mm above the table, middle of the jaw pad contact 12 mm above it.
-TAG_TO_EFFECTOR_MM = 159.0
+# From the tag surface to the middle of the jaws, along the gripper axis. The live 18 mm tag
+# was about 179 mm above the board at 18 degrees of tilt with the jaws measured at 85 mm.
+TAG_TO_EFFECTOR_MM = 99.0
 # Grip-point coordinates in tag 4's frame. X is right, Y is up on the printed tag,
 # and Z comes out of the printed face. Verify this offset if the tag mount changes.
 TAG_GRIP_OFFSET_MM = (0.0, 0.0, -TAG_TO_EFFECTOR_MM)
@@ -103,11 +111,14 @@ GRIPPER_TAG_AMBIGUITY_MM = 8.0
 # Measured again with the board printed at about 96.7 percent (58 mm cells): board centre 139 mm
 # from the base axis, straight ahead, so the rows are at 81, 139 and 197 mm.
 # scripts/calibrate_kinematics.py can refine this from the camera.
-BOARD_CENTER_ARM_MM = (139.0, 0.0)
+BOARD_CENTER_ARM_MM = (139.0,0)
 BOARD_X_IN_ARM = (0.0, -1.0)    # board x (tag 0 -> tag 1) points to the arm's right
 BOARD_Y_IN_ARM = (-1.0, 0.0)    # board y (tag 0 -> tag 2) points toward the base
 
 # Board tracking
+# Half-width of the overhead corner refinement window. A larger window can pull tag 4's
+# corners toward nearby edges on the small printed marker and bias its estimated orientation.
+OVERHEAD_CORNER_WINDOW_PX = 2
 MIN_BOARD_TAGS = 2              # fewer visible tags: keep the last good board position
 MAX_REPROJECTION_PX = 4.0       # reject a board fit whose tag corners land further off than this
 BOARD_MOVED_PX = 10.0           # report a board move when its centre shifts more than this
@@ -119,7 +130,14 @@ APPROACH_STEP_MM = 4.0
 APPROACH_GAIN = 0.6
 APPROACH_MAX_MOVES = 15
 APPROACH_RANGE_MM = 60.0
+# Retry a brief loss of the overhead gripper tag while the arm holds position.
+APPROACH_TAG_RETRIES = 4
+# Stop if a visible piece shifts this far from the saved approach target.
 APPROACH_TARGET_DRIFT_MM = 5.0
 APPROACH_HEIGHT_TOLERANCE_MM = 15.0
+# Calibrated hover measured above the board. Model Z, pitch, roll, then measured jaw height.
+APPROACH_HOVER_HEIGHT_REFERENCE = (60.0, -75.0, -88.4, 85.0)
 # Limit the physical tilt estimated from tag 4 during overhead tracking.
 APPROACH_MAX_TAG_TILT_DEG = 25.0
+# Allow for joint calibration and mounting error when comparing the tag normal with the wrist.
+APPROACH_TAG_DIRECTION_TOLERANCE_DEG = 12.0

@@ -60,8 +60,8 @@ resolution, or hover setup changes.
 
 3. TEST THE OVERHEAD-TO-WRIST HANDOFF
 
-Close both camera previews before running this step. Use one piece near
-the taught pickup area and start with the jaws open at the verified
+Close both camera previews before running this step. Use one piece
+and start with the jaws open at the verified
 hover used for wrist Teach. Check the overhead jaw estimate first.
 
     python3 -m vision.viewer --camera 0 --pieces --tag-pose
@@ -69,7 +69,12 @@ hover used for wrist Teach. Check the overhead jaw estimate first.
 This uses tag 4's orientation and its fixed offset to the jaws. Verify
 the displayed jaw position and tilt on the physical rig. The approach
 allows a measured tilt of up to 25 degrees. Close the viewer afterward.
-Keep the test within 15 mm of the wrist Teach area.
+The overhead camera saves the detected piece position for the run.
+It guides the arm toward that position using the gripper tag.
+Within 15 mm of the saved position, it hands off once the wrist sees
+a stable orange target.
+Use the saved Hover calibration across the board at the taught height
+and orientation.
 
 In Wrist alignment, enter the FireWire camera index, select X or O, and
 click Approach and align. If several pieces have that label, enter a
@@ -82,7 +87,7 @@ the orange handle shared by X and O.
 
 The handoff passes if the overhead camera guides small X/Y corrections at
 hover, then switches to the wrist camera once it sees one stable orange
-target. Final wrist alignment reports "Aligned within ... px". If tracking
+target. Final wrist alignment reports "XY alignment complete within ... px". If tracking
 fails or motion looks wrong, use Hold / cancel motion and check the
 reported reason before continuing.
 

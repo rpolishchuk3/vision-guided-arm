@@ -244,7 +244,7 @@ Robot Arm Control defaults to `/dev/ttyACM0` on Linux. Select a different port i
 
 ### Park the arm
 
-**Park & Disable PWM** sends the `park` command to the ESP32. Enable all six motors using pulses close to their physical positions before parking. The ESP32 checks each parking target against its configured limits and reports any motors that need initialization. After the last trajectory finishes, it waits one second and disables PWM. **Hold / cancel motion** and **Disable all PWM** can interrupt either the movement or the wait.
+**Park & Disable PWM** requires the ESP32 to report the same park pulses as the desktop configuration. Enable all six motors using pulses close to their physical positions and wait for the arm to settle. The desktop checks modeled table clearance along the synchronized path. The ESP32 checks that the starting pulses and destination still match before moving, then waits one second at the park pose and disables PWM. Check the physical clearance around the arm and support it where it will rest after PWM is disabled. **Hold / cancel motion** and **Disable all PWM** can interrupt the movement or the wait.
 
 The button is available with a serial bridge that advertises parking support. The MS24 servos may still hold torque after PWM is disabled. Servo power remains connected.
 
@@ -290,25 +290,29 @@ To calibrate for your handle and lighting, click **Sample orange** and click a u
 
 1. Click **Preview wrist** in Robot Arm Control. At your verified working hover, physically center the open jaws over the handle and click **Teach**. The median centroid from this first reading becomes the pickup reference. Keep the entire orange patch in the frame throughout Teach.
 2. Jog in X using **Jog +X** or **Jog −X**, wait for the arm to settle, and click **Teach** again. Then jog in Y using **Jog +Y** or **Jog −Y**, wait, and click **Teach** a third time. **Step (mm)** starts at 0.5 mm. If a jog produces too little movement for teaching, take another jog in the same direction while the orange top stays in view. Leave the piece in place through all three samples.
-3. At the taught hover Z and orientation, bring the arm within 15 mm of the first taught position with one orange target visible. Click **Align XY**. The arm limits each commanded correction to **Step (mm)**, checks the camera again after each move, and stops within 3 pixels or when it reaches the step limit. **Hold / cancel motion** stops the sequence. Lower to the known grasp Z using Cartesian control after alignment.
+3. At the taught hover Z and orientation, bring one orange target into the wrist view and click **Align XY**. The controller reuses the taught pickup pixel across the board and rotates the XY mapping with the base. Each correction is limited to **Step (mm)**, with up to 15 mm of travel per run. It reports alignment after two stable readings within 4 pixels, with a stationary pause between them. **Hold / cancel motion** stops the sequence.
 
 After the third successful **Teach**, Robot Arm Control saves the pickup centroid, hover pose, alignment mapping, camera settings, step size, and minimum orange pixel count to the local, Git-ignored file `config/wrist_profile.json`. Profiles taught using the rim require one new centroid Teach. Re-teach if the camera mount, resolution, working hover, or arm calibration changes. **Reset** starts a new teaching session. The saved profile is replaced after all three new readings succeed.
+
+To teach the lower reference, select **Lower** under **XY reference**. At a fixed height where the open jaws clear the handle, physically center the jaws and repeat the three **Teach** readings. This records the pickup pixel and XY mapping at that Z, pitch, and roll.
+
+Once both references are saved, click **Align XY** at hover and wait for alignment to finish. Use Cartesian control to lower to the taught lower Z while holding X, Y, pitch, and roll. Wait for the arm to settle, then click **Align XY** again. The button and wrist preview use the saved reference that matches the current height and orientation. Select **Hover** for overhead approaches.
 
 When **Align XY** or a wrist jog at the taught hover needs to reverse S1, the controller sends small S1-only steps until the wrist camera confirms centroid motion. The same check runs when S1's last direction is unknown. Wait for the Teach jog to finish before recording the next reading. The Teach Jacobian uses motion measured after take-up. Backlash steps count separately from the normal alignment iterations and consume the same total XY travel budget.
 
 ### Two-camera approach and handoff
 
-The overhead loop estimates tag 4's position and orientation from its four corners and rotates the fixed tag-to-grip offset to find the jaws. The current offset assumes the grip point is 159 mm inwards from the printed tag face. Verify the mount and offset in `config/vision_config.py`. Before powered testing, check the reported jaw position and tilt against a stationary pose in the overhead viewer.
+The overhead loop estimates tag 4's position and orientation from its four corners and rotates the tag-to-grip offset to find the jaws. The current estimate is 99 mm from the tag face to the grip point, based on the 85 mm jaw height measured above the board at the taught hover. The overhead approach uses that physical height for its check at the matching Cartesian pose. Check the jaw position and tilt against a stationary pose before a powered test.
 
 ```bash
 python3 -m vision.viewer --camera 0 --pieces --tag-pose
 ```
 
-After verifying physical clearance, start at the same hover Z, pitch, and roll used during wrist Teach. Before sending an overhead move, the GUI checks the estimated height and accepts up to 25 degrees of measured tag tilt. Close the previews before starting the robot GUI's two-camera approach.
+After verifying physical clearance, start at the same hover Z, pitch, and roll used during wrist Teach. The GUI checks tag poses against the expected hover height and wrist direction, with a 25-degree tilt limit. If tag 4 briefly drops out, the arm holds position and checks fresh frames before continuing. If two poses still fit the image and give different jaw positions, or if all estimates disagree with hover, the approach stops. Close the previews before starting the robot GUI's two-camera approach.
 
 1. Under **Wrist alignment**, enter the FireWire camera index and select **X** or **O**. If several pieces of the selected type are visible, enter the target's zero-based **Cell r,c**, such as `1,1` for the center.
 2. Start with the gripper slightly to one side so the overhead view can see the selected piece. Click **Approach and align** with only the intended orange target in the pickup area. Each overhead correction holds the taught hover height and orientation. If the piece is already under the gripper, use **Align XY** directly.
-3. Once the overhead camera has identified the selected piece, the GUI checks the wrist camera at each settled pose. One stable wrist target triggers **Align XY**, even if the gripper now hides the piece from above. The orange feature is shared by X and O, so the wrist camera cannot distinguish their identities. Keep the pickup area within 15 mm of the wrist Teach position. **Hold / cancel motion** stops either stage.
+3. The overhead camera saves the piece's approximate arm X/Y for the run. It measures the gripper tag after each move and guides the arm toward that saved position, even if the piece passes out of sight. Within 15 mm of the saved position, the GUI checks the wrist camera at each settled pose. One stable orange target triggers **Align XY** using the saved Hover calibration. Keep only the intended orange handle in the pickup area. The serial log records the saved position, each overhead move, and the number of overhead moves completed at handoff. **Hold / cancel motion** stops either stage.
 4. Once aligned, use the wrist Z check if desired, then use Cartesian Control for descent and S6 to grasp. The approach and handoff complete at hover.
 
 Use this mode for X and O pieces with orange pickup cylinders. The overhead camera uses the board tags for workspace coordinates and marks orange candidates. Click a marked center to print its approximate arm X/Y. The wrist camera reports the difference between the nearest orange center and the pickup crosshair in camera pixels. Grasp Z is a configured height above the board.

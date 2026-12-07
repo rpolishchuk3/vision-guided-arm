@@ -29,6 +29,7 @@ class RobotClient:
         self._buffer = bytearray()
         self.ready = False
         self.capabilities = set()
+        self.park_pose = None
         self.log = deque(maxlen=500)
         self._phase = None
         self._phase_since = self._deadline = self._last_request = 0
@@ -67,6 +68,7 @@ class RobotClient:
         self._buffer.clear()
         self.log.clear()
         self.capabilities.clear()
+        self.park_pose = None
         self._parts = {}
         self._joint = 1
         self._traceback.clear()
@@ -94,6 +96,7 @@ class RobotClient:
         self.ready = False
         self._phase = None
         self.capabilities.clear()
+        self.park_pose = None
         self._emit('disconnected', message=reason)
 
     def _write(self, data):
@@ -124,8 +127,8 @@ class RobotClient:
     def stop(self):
         return self._send('stop')
 
-    def park(self):
-        return 'park' in self.capabilities and self._send('park')
+    def park(self, start):
+        return self.park_pose is not None and 'park' in self.capabilities and self._send('park', *start, *self.park_pose)
 
     def request_pose(self):
         return self._send('pose')
@@ -233,6 +236,13 @@ class RobotClient:
         elif kind == 'cap' and len(packet) == 2 and isinstance(packet[1], str):
             self.capabilities.add(packet[1])
             self._emit('capability', name=packet[1])
+        elif kind == 'pk':
+            self.park_pose = None
+            if len(packet) != JOINT_COUNT + 1 or not all(
+                type(pulse) is int and PWM_LIMITS_US[0] <= pulse <= PWM_LIMITS_US[1] for pulse in packet[1:]
+            ):
+                raise ValueError('Invalid park pose')
+            self.park_pose = tuple(packet[1:])
         elif kind in ('park', 'sync') and self.ready and len(packet) >= 2:
             self._emit(kind, stage=packet[1], motors=packet[2:])
         elif kind == 's' and self.ready and len(packet) == 4:

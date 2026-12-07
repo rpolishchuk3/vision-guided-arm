@@ -83,7 +83,7 @@ def main():
     requested_size = saved.frame_size if saved is not None else None
     if depth_check is not None:
         requested_size = depth_check.calibration.frame_size
-    source = FrameSource(camera, frame_size=requested_size)
+    source = FrameSource(camera, frame_size=requested_size, wrist=True)
     scale = 1.0
     depth_status = "z: check height | g: save verified grasp rim" if depth_check is not None else ""
 
@@ -165,7 +165,8 @@ def main():
                         current = replace(current, coarse_min_pixels=profile.coarse_min_pixels)
                         if (current.settings[:2] == profile.settings[:2] and frame_size == profile.frame_size
                                 and profile.alignment is not None and profile.alignment.pickup_centroid is not None):
-                            current = replace(current, alignment=profile.alignment, grasp_radius_px=profile.grasp_radius_px)
+                            current = replace(current, alignment=profile.alignment, grasp_radius_px=profile.grasp_radius_px,
+                                              lower_alignment=profile.lower_alignment)
                 try:
                     save_wrist_profile(current)
                 except (OSError, ValueError) as exc:

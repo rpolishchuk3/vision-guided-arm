@@ -15,7 +15,7 @@ class BoardTracker:
 
     def __init__(self, layout):
         self.layout = layout
-        self.detector = create_detector()
+        self.detector = create_detector(corner_window_px=cfg.OVERHEAD_CORNER_WINDOW_PX)
         self.homography = None          # pixels -> board mm
         self.board_tags = None          # board tags of the last good frame
         self.frame_size = None

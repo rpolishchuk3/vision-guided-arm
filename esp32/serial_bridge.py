@@ -9,12 +9,13 @@ from servo_driver import ServoController
 
 
 POSITION_AXES = range(1, 6)
+PARK_AXES = range(1, 7)
 
 
 def frame(*data):
     # Keep each USB serial write short. The desktop requests one joint at a time.
     sys.stdout.write('@' + json.dumps(data) + '\n')
-    if data[0] in ('h2', 'j', 'n', 'v'):
+    if data[0] in ('h2', 'j', 'n', 'v', 'pk'):
         time.sleep_ms(20)
 
 
@@ -44,6 +45,9 @@ def run():
 
     def hello():
         frame('h2', len(cfg.SERVOS))
+        targets = getattr(cfg, 'PARK_POSITION', {})
+        if isinstance(targets, dict) and all(type(targets.get(i)) is int for i in PARK_AXES):
+            frame('pk', *(targets[i] for i in PARK_AXES))
         frame('cap', 'park')
         frame('cap', 'sync')
 
@@ -79,20 +83,22 @@ def run():
             # Latest target wins. Finish the current smooth segment first.
             pending[motor] = target
 
-    def start_park():
+    def start_park(starts, requested):
         nonlocal parking, park_deadline
-        if parking:
-            return
-        if syncing:
+        if parking or syncing or active or pending:
             frame('park', 'busy')
             return
         targets = getattr(cfg, 'PARK_POSITION', None)
         if not isinstance(targets, dict):
             frame('park', 'invalid', *cfg.SERVOS)
             return
+        if requested != tuple(targets.get(i) for i in PARK_AXES):
+            frame('park', 'preflight')
+            return
         uninitialized = []
         invalid = []
-        for motor in cfg.SERVOS:
+        stale = []
+        for motor, expected in zip(PARK_AXES, starts):
             lo, hi = arm.limits(motor)
             target = targets.get(motor)
             start = arm.current[motor]
@@ -101,19 +107,24 @@ def run():
             if (type(target) is not int or not lo <= target <= hi or
                     (start is not None and not lo <= start <= hi)):
                 invalid.append(motor)
+            if start != expected:
+                stale.append(motor)
         if uninitialized:
             frame('park', 'init', *uninitialized)
             return
         if invalid:
             frame('park', 'invalid', *invalid)
             return
-        pending.clear()
+        if stale:
+            frame('park', 'start', *stale)
+            return
+        duration = max(duration_ms(i, targets[i]) for i in PARK_AXES)
         parking = True
         park_deadline = None
         frame('park', 'moving')
         now = time.ticks_ms()
-        for motor in cfg.SERVOS:
-            move(motor, targets[motor], now)
+        for motor in PARK_AXES:
+            begin(motor, targets[motor], now, duration)
 
     def start_sync(starts, targets):
         nonlocal syncing
@@ -163,8 +174,11 @@ def run():
         if op == 'pose' and len(parts) == 1:
             emit('pose', current={str(k): v for k, v in arm.current.items()})
             return
-        if op == 'park' and len(parts) == 1:
-            start_park()
+        if op == 'park':
+            if len(parts) == 13:
+                start_park(tuple(int(x) for x in parts[1:7]), tuple(int(x) for x in parts[7:]))
+            else:
+                frame('park', 'preflight')
             return
         if op == 'sync' and len(parts) == 11:
             start_sync(tuple(int(x) for x in parts[1:6]), tuple(int(x) for x in parts[6:]))

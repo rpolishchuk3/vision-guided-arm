@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "created": "20261206-171952",
+  "reference_pwm": {
+    "1": 1400,
+    "2": 430,
+    "3": 1500,
+    "4": 1500,
+    "5": 2031
+  },
+  "links_mm": [
+    104,
+    100,
+    166
+  ],
+  "board_placement": {
+    "center_arm_mm": [
+      139.0,
+      0.0
+    ],
+    "x_in_arm": [
+      0.0,
+      -1.0
+    ],
+    "y_in_arm": [
+      -1.0,
+      0.0
+    ]
+  },
+  "up_sign": -1.0,
+  "camera": null,
+  "effector_used": null,
+  "geometry": {
+    "base_height_mm": 116,
+    "upper_arm_mm": 104,
+    "forearm_mm": 100,
+    "tool_mm": 166,
+    "lateral_tcp_offset_mm": 10.3,
+    "cell_mm": 58.0,
+    "joint_offsets_deg": null
+  },
+  "note": "Hand-taught on 2026-12-06 with the new geometry (base 116, links 104/100/166, lateral 10.3 mm, 58 mm cells, centre 139 mm) and no joint offsets. IK sent ik_pwm for the target at pitch_deg, then the jaws were moved by hand to exactly over the cell centre at pwm. S5 stayed at 982.",
+  "points": [
+    {
+      "cell": [
+        1,
+        1
+      ],
+      "height_mm": 45.0,
+      "pwm": [
+        1519,
+        1382,
+        2522,
+        2235,
+        982
+      ],
+      "ik_pwm": [
+        1447,
+        1366,
+        2461,
+        2235,
+        982
+      ],
+      "pitch_deg": -77.7,
+      "true_board_mm": [
+        87.0,
+        87.0,
+        45.0
+      ],
+      "true_arm_mm": [
+        139.0,
+        0.0,
+        45.0
+      ],
+      "tag": null,
+      "camera_effector_mm": null
+    }
+  ]
+}

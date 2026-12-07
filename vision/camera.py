@@ -122,8 +122,8 @@ def gripper_tag_position(camera, tag_corners):
     return camera.rotation.T @ (tag_center_camera - camera.translation)
 
 
-def locate_effector_from_tag_pose(camera, tag_corners):
-    """Rotate the measured tag-to-grip offset by the observed tag orientation."""
+def locate_effector_from_tag_pose(camera, tag_corners, *, hover_limits=None, expected_normal=None):
+    """Rotate the tag-to-grip offset and use the hover limits when supplied."""
     count, rotations, translations, errors = cv2.solvePnPGeneric(
         gripper_tag_points(), np.asarray(tag_corners, dtype=np.float64), camera.matrix, None,
         flags=cv2.SOLVEPNP_IPPE_SQUARE)
@@ -146,16 +146,42 @@ def locate_effector_from_tag_pose(camera, tag_corners):
         grip_board = camera.rotation.T @ (grip_camera - camera.translation.ravel())
         if grip_camera[2] <= 0 or not np.isfinite(grip_board).all() or not math.isfinite(tilt):
             continue
-        candidates.append((float(error), grip_board, tilt))
+        direction_error = 0.0
+        if expected_normal is not None:
+            cosine = float(np.dot(board_normal, expected_normal))
+            direction_error = math.degrees(math.acos(float(np.clip(cosine, -1, 1))))
+        candidates.append((float(error), grip_board, tilt, direction_error))
     if not candidates:
         raise ValueError("Tag 4 pose is unreliable. Keep the whole tag sharp and visible.")
 
+    if hover_limits is not None:
+        min_height, max_height, max_tilt_deg = hover_limits
+        plausible = []
+        estimates = []
+        for candidate in candidates:
+            grip_board, tilt, direction_error = candidate[1:]
+            height = camera.up_sign * grip_board[2]
+            estimate = f"{height:.1f} mm at {tilt:.1f}°"
+            if expected_normal is not None:
+                estimate += f" ({direction_error:.1f}° from the commanded wrist direction)"
+            estimates.append(estimate)
+            if (min_height <= height <= max_height and tilt <= max_tilt_deg
+                    and direction_error <= cfg.APPROACH_TAG_DIRECTION_TOLERANCE_DEG):
+                plausible.append(candidate)
+        if not plausible:
+            raise ValueError(f"Tag 4 estimates jaw height and tilt as {' or '.join(estimates)}. "
+                             f"Hover requires {min_height:.1f}–{max_height:.1f} mm and tilt at most {max_tilt_deg:g}°. "
+                             "Check actual jaw height and the black square size of tag 4.")
+        candidates = plausible
+
     candidates.sort(key=lambda candidate: candidate[0])
-    best_error, grip_board, tilt = candidates[0]
-    for error, alternate, _ in candidates[1:]:
+    best_error, grip_board, tilt = candidates[0][:3]
+    for candidate in candidates[1:]:
+        error, alternate = candidate[:2]
         if (error - best_error <= cfg.GRIPPER_TAG_AMBIGUITY_PX
                 and math.dist(grip_board, alternate) > cfg.GRIPPER_TAG_AMBIGUITY_MM):
-            raise ValueError("Tag 4 orientation is ambiguous. Check the camera angle and tag size in the image.")
+            raise ValueError("Tag 4 orientation is ambiguous. Two tilts fit the image and imply different jaw positions. "
+                             "Check the camera angle and tag size in the image.")
 
     x, y, z = map(float, grip_board)
     height = camera.up_sign * z

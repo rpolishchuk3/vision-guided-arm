@@ -34,14 +34,15 @@ a gripper camera, MG996 servos everywhere and a C++ firmware, none of which is c
   12 mm up (grasp at GRASP_Z_MM 13), GRIP_POINT_TO_FINGERTIP_MM 4, TAG_TO_EFFECTOR_MM 159.
 - Joint references (`REFERENCE_PWM`), from a straight-up pose: base 1400 aims at the board centre
   (+x), shoulder horizontal at 430 (its calibration's 180 degree point, 1400 measured vertical),
-  elbow straight at 1500, wrist in line with the forearm at 1500, roll zero 2031.
+  elbow approximately straight at 500 after remounting S3, wrist in line with the forearm at 1500,
+  roll zero 2031.
 - Calibrated pulses (us):
-  - Gripper (motor 6), increasing pulse closes: wide open 1200, release and approach 1800,
-    touching the 13 mm cylinder 1950, firm grip 2000, fully closed empty 2100. Firmware limits
-    1200 to 2100. Stored in `config/gripper_calibration.json`.
+  - Gripper (motor 6), increasing pulse closes: release and approach 1100, first contact on the
+    13 mm cylinder 1400, firm grip 1600. Stored in `config/gripper_calibration.json`.
   - Wrist roll (motor 5): at most 1500, so the kinematic roll range is about -131 to -45.5
     degrees. Straight-down poses keep the current roll.
-  - Park: base 2400, shoulder 900, elbow 2000, wrist pitch 2200, wrist roll 1500, gripper 1800.
+  - Park: base 2400, shoulder 1003, elbow 1000, wrist pitch 2318, wrist roll 1500, gripper 1100.
+    The shoulder, elbow and wrist pitch pulses are provisional after joint recalibration.
 - Board centre is 150 mm from the base axis (rows at 90, 150, 210). Straight down (pitch -90) only
   reaches the middle row. The near row needs the elbow folded to its 2600 us limit and up to 19
   degrees of tilt. The far row is near full extension. The planner tilts as needed, and raises the

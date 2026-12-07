@@ -16,7 +16,8 @@ from config import vision_config as cfg
 from vision import board as board_geometry
 from vision.camera import CameraModel, locate_effector, locate_effector_from_tag_pose, point_below
 from vision.markers import board_tags_only, create_detector, detect_tags
-from vision.overhead_pickup import ApproachObservation, approach_correction, observe_approach, observe_overhead_piece
+from vision.overhead_pickup import (ApproachObservation, approach_correction, grip_point_from_arm_plane,
+                                    observe_approach, observe_overhead_piece)
 from vision.pickup import (OrangeTargetUnavailable, WristCentroidWindow, coarse_orange_centers, coarse_orange_patches,
                            colored_pieces, largest_orange_component, orange_centers, orange_mask, orange_rims,
                            sample_wrist_color, stable_orange_center, wrist_orange_mask, wrist_xy_mask)
@@ -424,9 +425,10 @@ class VisionTests(unittest.TestCase):
             cv2.circle(frame, (u, v), 9, (0, 140, 255), -1)
         tracker = BoardTracker(self.layout)
         camera, xy = observe_overhead_piece(frame, tracker, "X", (1, 1))
-        seen = observe_approach(camera, xy, tracker.gripper_tag)
+        seen = observe_approach(camera, xy, tracker.gripper_tag, expected_z=60.0)
         self.assertLess(distance(seen.piece_xy, board_geometry.board_to_arm(85, 85)), 3)
-        self.assertLess(distance(seen.grip_xy, board_geometry.board_to_arm(45, 95)), 4)
+        expected_jaws = grip_point_from_arm_plane(*board_geometry.board_to_arm(45, 95))
+        self.assertLess(distance(seen.grip_xy, expected_jaws), 4)
         self.assertAlmostEqual(math.hypot(*approach_correction(seen, 60.0)), cfg.APPROACH_STEP_MM)
         with self.assertRaisesRegex(ValueError, "fresh board pose"):
             observe_overhead_piece(np.full_like(frame, 255), tracker, "X", (1, 1))
@@ -451,30 +453,70 @@ class VisionTests(unittest.TestCase):
         self.assertAlmostEqual(rotated.board_y, tag_y, delta=6)
         self.assertAlmostEqual(rotated.height_mm, expected_z, delta=8)
         self.assertAlmostEqual(rotated.tilt_deg, tilt, delta=3)
-        self.assertGreater(abs(legacy.board_x - expected_x), 30)
+        self.assertGreater(abs(legacy.board_x - expected_x), 0.8 * abs(expected_x - tag_x))
 
     def test_overhead_rejects_excessive_measured_tilt(self):
         with self.assertRaisesRegex(ValueError, "Tag 4 shows 30.0"):
             approach_correction(ApproachObservation((150, 5), (150, 2), 55, 30), 55)
 
     def test_two_equally_plausible_tag_poses_are_rejected_when_grip_points_differ(self):
-        camera = CameraModel(self.scene.matrix, np.eye(3), np.zeros((3, 1)),
+        camera = CameraModel(self.scene.matrix, np.eye(3), np.array([[0.], [0.], [400.]]),
                              np.array([[0.], [0.], [-400.]]))
         rotations = (np.array([[0.], [math.pi - 0.12], [0.]]), np.array([[0.], [math.pi + 0.12], [0.]]))
-        translations = (np.array([[0.], [0.], [220.]]),) * 2
+        tag_depth = 400.0 - 60.0 - cfg.TAG_TO_EFFECTOR_MM * math.cos(0.12)
+        translations = (np.array([[0.], [0.], [tag_depth]]),) * 2
         errors = np.array([[0.05], [0.06]])
         with patch("vision.camera.cv2.solvePnPGeneric", return_value=(2, rotations, translations, errors)):
             with self.assertRaisesRegex(ValueError, "orientation is ambiguous"):
                 locate_effector_from_tag_pose(camera, np.zeros((4, 2)))
+            with self.assertRaisesRegex(ValueError, "orientation is ambiguous"):
+                locate_effector_from_tag_pose(camera, np.zeros((4, 2)), hover_limits=(45, 75, 25))
 
-    def test_occluded_target_cannot_drive_an_overhead_move(self):
+    def test_hover_limits_remove_the_incompatible_tag_pose_before_comparing_candidates(self):
+        camera = CameraModel(self.scene.matrix, np.eye(3), np.array([[0.], [0.], [400.]]),
+                             np.array([[0.], [0.], [-400.]]))
+        rotations = (np.array([[0.], [math.pi - 0.9], [0.]]), np.array([[0.], [math.pi - 0.3], [0.]]))
+        errors = np.array([[0.05], [0.06]])
+        tag = np.zeros((4, 2))
+        tag_depth = 400.0 - 60.0 - cfg.TAG_TO_EFFECTOR_MM * math.cos(0.3)
+        translations = (np.array([[0.], [0.], [tag_depth]]),) * 2
+        with patch("vision.camera.cv2.solvePnPGeneric", return_value=(2, rotations, translations, errors)):
+            result = observe_approach(camera, (100, 100), tag, expected_z=60.0)
+        self.assertAlmostEqual(result.grip_tilt_deg, math.degrees(0.3))
+        self.assertAlmostEqual(result.grip_height_mm, 60.0)
+
+        lower_translations = (np.array([[0.], [0.], [tag_depth + 31.0]]),) * 2
+        with patch("vision.camera.cv2.solvePnPGeneric", return_value=(2, rotations, lower_translations, errors)):
+            with self.assertRaisesRegex(ValueError, "Tag 4 estimates jaw height and tilt.*Hover requires"):
+                observe_approach(camera, (100, 100), tag, expected_z=60.0)
+
+    def test_fixed_wrist_direction_distinguishes_two_tag_poses_with_the_same_tilt(self):
+        camera = CameraModel(self.scene.matrix, np.eye(3), np.array([[0.], [0.], [400.]]),
+                             np.array([[0.], [0.], [-400.]]))
+        angle = math.radians(15.0)
+        rotations = (np.array([[0.], [math.pi + angle], [0.]]), np.array([[0.], [math.pi - angle], [0.]]))
+        tag_depth = 400.0 - 60.0 - cfg.TAG_TO_EFFECTOR_MM * math.cos(angle)
+        translations = (np.array([[0.], [0.], [tag_depth]]),) * 2
+        errors = np.array([[0.05], [0.06]])
+        tag = np.zeros((4, 2))
+        with patch("vision.camera.cv2.solvePnPGeneric", return_value=(2, rotations, translations, errors)):
+            result = observe_approach(camera, (100, 100), tag, expected_z=60.0, commanded_yaw_pitch=(90.0, -75.0))
+
+        expected = grip_point_from_arm_plane(*board_geometry.board_to_arm(-cfg.TAG_TO_EFFECTOR_MM * math.sin(angle), 0))
+        np.testing.assert_allclose(result.grip_xy, expected)
+        self.assertAlmostEqual(result.grip_tilt_deg, 15.0)
+
+    def test_overhead_moves_toward_saved_position_when_piece_is_occluded(self):
         occluded = ApproachObservation(None, (150, 2), 55)
         with self.assertRaisesRegex(ValueError, "use Align XY"):
             approach_correction(occluded, 55)
-        with self.assertRaisesRegex(ValueError, "wrist has no stable orange target"):
-            approach_correction(occluded, 55, (150, 25))
+        self.assertEqual(approach_correction(occluded, 55, (150, 25)), (0, cfg.APPROACH_STEP_MM))
         with self.assertRaisesRegex(ValueError, "safe hover"):
             approach_correction(ApproachObservation(None, (150, 2), 20), 55, (150, 12))
+
+    def test_overhead_does_not_chase_small_changes_in_observed_piece_position(self):
+        observation = ApproachObservation((152, 25), (150, 2), 55)
+        self.assertEqual(approach_correction(observation, 55, (150, 25)), (0, cfg.APPROACH_STEP_MM))
 
     def test_wrist_height_fuses_with_overhead_xy_and_clears_on_occlusion(self):
         wrist_scene = Scene((110.0, 120.0, -100.0))

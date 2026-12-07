@@ -13,6 +13,8 @@ from gui.joint_controls import JointControlApp
 from gui.wrist_servo import WristServo
 from gui.window_layout import enlarge_and_center
 from robot.joint_calibration import ANGLE_JOINTS
+from robot.gripper import GRIPPER_MOTOR
+from robot.pick_place import verified_park_pose
 
 
 class App(JointControlApp):
@@ -100,9 +102,19 @@ class App(JointControlApp):
     def park(self):
         if not self.park_supported or self.motion_locked:
             return
+        try:
+            target = verified_park_pose(self.client.park_pose)
+            start = self.cartesian.settled_pwm()
+            gripper = self.rows[GRIPPER_MOTOR]['pulse']
+            if start is None or gripper is None:
+                raise ValueError('Wait for all six motors to be enabled and settled.')
+            self.cartesian.model().validate_path(start, target[:len(start)])
+        except ValueError as exc:
+            self.status.set('Parking blocked. ' + str(exc))
+            return
         self.clear_pending()
         self.await_pose = False
-        if self.client.park():
+        if self.client.park((*start, gripper)):
             self.wrist.forget_s1_direction()
             self.wrist.stop('Wrist motion cancelled for parking.')
             self.set_parking(True)
@@ -130,7 +142,7 @@ class App(JointControlApp):
         elif stage == 'settling':
             self.sync_slider_targets(self.rows)
             self.status.set('Parking pose commanded. Disabling PWM in 1 second.')
-        elif stage in ('done', 'held', 'stopped', 'init', 'invalid', 'busy'):
+        elif stage in ('done', 'held', 'stopped', 'init', 'invalid', 'busy', 'start', 'preflight'):
             if stage == 'held':
                 self.sync_slider_targets(self.rows)
             self.set_parking(False)
@@ -142,6 +154,10 @@ class App(JointControlApp):
                 message = 'Parking cancelled. PWM disabled.'
             elif stage == 'busy':
                 message = 'Wait for synchronized motion to finish before parking.'
+            elif stage == 'start':
+                message = 'Parking blocked because the starting pulses changed. Check the arm pose.'
+            elif stage == 'preflight':
+                message = 'Parking blocked because the ESP32 rejected the verified park pose.'
             else:
                 joints = ', '.join('{} ({})'.format(i, self.rows[i]['name']) for i in motors)
                 if stage == 'init':

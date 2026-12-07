@@ -47,8 +47,8 @@ SERVOS = {
     },
     6: {
         'name': 'Gripper', 'model': 'MG996R', 'channel': 10,
-        # 1200 is wide open and 2100 fully closed with nothing in the jaws
-        'min_us': 1200, 'max_us': 2100, 'center_us': 1900,
+        # The verified release pulse is also the default target when PWM is off.
+        'min_us': 1100, 'max_us': 2100, 'center_us': 1100,
         'speed': DEFAULT_SPEED, 'accel': DEFAULT_ACCEL,
     },
 }
@@ -56,14 +56,14 @@ SERVOS = {
 # Park pose. Motor 6 is specified in PWM. Angles are from config/joint_calibration.json.
 PARK_POSITION = {
     1: 2400,  # base, 177.3 degrees
-    2: 900,   # shoulder, 135.9 degrees
-    3: 2000,  # elbow, 135.0 degrees
-    4: 2200,  # wrist pitch, 158.9 degrees
+    2: 1003,  # shoulder, provisional pulse preserving the modeled park angle
+    3: 1000,  # elbow, provisional 500 us above the new straight reference
+    4: 2318,  # wrist pitch, provisional pulse preserving the modeled park angle
     5: 1500,  # wrist roll, 42.9 degrees
-    6: 1800,  # gripper at the release pulse
+    6: 1100,  # gripper at the release pulse
 }
 
 # Gripper pulses, increasing pulse closes. Copies of config/gripper_calibration.json, which the
 # desktop code reads. The firmware does not use them. tests/test_gripper.py checks they match.
-GRIPPER_OPEN_US = 1800      # release and approach: open enough to let go of a piece and lift
-GRIPPER_CLOSED_US = 2000    # firm grip on the 13 mm cylinder
+GRIPPER_OPEN_US = 1100      # release and approach: open enough to let go of a piece and lift
+GRIPPER_CLOSED_US = 1600    # firm grip on the 13 mm cylinder

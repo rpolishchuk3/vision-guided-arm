@@ -2,14 +2,16 @@
 
     python scripts/pick_place_demo.py --pick-cell 1 1 --place-cell 0 2 --dry-run
     python scripts/pick_place_demo.py --pick-cell 1 1 --place-cell 0 2 --hover-only
+    python scripts/pick_place_demo.py --pick-xy 78.4 -55.6 --taught-hover
     python scripts/pick_place_demo.py --pick-cell 1 1 --place-cell 0 2
     python scripts/pick_place_demo.py --pick-xy 140 0 --place-cell 2 0 --port /dev/ttyACM0
 
 Cells are (row, col) as in vision/board.py: row 0 is the far row next to the title, row 2 is
 next to the arm, col 0 is on the arm's left. --pick-xy is in the arm frame (x forward, y left, mm).
 --dry-run plans from the park pose without connecting, and moves nothing.
---hover-only visits the hover points above the piece and the target and never descends or uses
-the gripper. Use it to check where the arm really goes before trusting a full run.
+--hover-only visits the hover points above the piece and the target and holds at the final pose.
+Use it to check where the arm really goes before trusting a full run.
+--taught-hover holds over the pickup point at the wrist camera's saved Teach height and orientation.
 """
 
 import argparse
@@ -23,8 +25,9 @@ from robot.arm import Arm, ArmError
 from robot.gripper import load_gripper_calibration
 from robot.kinematic_correction import saved_correction_or_none
 from robot.pick_place import (GripperStep, PlanError, describe_waypoint, execute, hover_only, offline_kinematics,
-                              park_pwm, plan_pick_place)
+                              park_pwm, plan_pick_place, plan_taught_pickup_hover)
 from vision.board import cell_center_arm
+from vision.wrist_profile import load_wrist_profile
 
 
 def parse_arguments(argv):
@@ -32,13 +35,18 @@ def parse_arguments(argv):
     pick = parser.add_mutually_exclusive_group(required=True)
     pick.add_argument("--pick-cell", nargs=2, type=int, metavar=("ROW", "COL"), help="cell the piece is in")
     pick.add_argument("--pick-xy", nargs=2, type=float, metavar=("X", "Y"), help="piece handle in the arm frame, mm")
-    parser.add_argument("--place-cell", nargs=2, type=int, metavar=("ROW", "COL"), required=True,
+    parser.add_argument("--place-cell", nargs=2, type=int, metavar=("ROW", "COL"),
                         help="cell to place the piece in")
     parser.add_argument("--port", default="/dev/ttyACM0", help="ESP32 serial port (default: %(default)s)")
     parser.add_argument("--dry-run", action="store_true", help="plan from the park pose and print it, no serial")
-    parser.add_argument("--hover-only", action="store_true",
-                        help="stop at the hover points, never descend or move the gripper")
+    hover = parser.add_mutually_exclusive_group()
+    hover.add_argument("--hover-only", action="store_true",
+                       help="visit the pick and place hover points and hold at the final pose")
+    hover.add_argument("--taught-hover", action="store_true",
+                       help="hold over the piece at the saved wrist Teach height, pitch, and roll")
     arguments = parser.parse_args(argv)
+    if not arguments.taught_hover and arguments.place_cell is None:
+        parser.error("--place-cell is required for pick and place.")
 
     for name in ("pick_cell", "place_cell"):
         cell = getattr(arguments, name)
@@ -106,9 +114,27 @@ def main(argv=None):
         pick_xy = cell_center_arm(arguments.pick_cell[0], arguments.pick_cell[1])
     else:
         pick_xy = (arguments.pick_xy[0], arguments.pick_xy[1])
-    place_xy = cell_center_arm(arguments.place_cell[0], arguments.place_cell[1])
-    print("Pick at x {:.1f} y {:.1f} mm, place at x {:.1f} y {:.1f} mm.".format(
-        pick_xy[0], pick_xy[1], place_xy[0], place_xy[1]))
+    if arguments.taught_hover:
+        try:
+            profile = load_wrist_profile()
+        except (OSError, ValueError) as exc:
+            print("Cannot load wrist Teach. " + str(exc))
+            return 1
+        if profile is None or profile.alignment is None or profile.alignment.pickup_centroid is None:
+            print("Finish wrist Teach in Robot Arm Control before using --taught-hover.")
+            return 1
+        print("Check wrist camera hover at x {:.1f} y {:.1f} mm.".format(*pick_xy))
+    else:
+        place_xy = cell_center_arm(*arguments.place_cell)
+        print("Pick at x {:.1f} y {:.1f} mm, place at x {:.1f} y {:.1f} mm.".format(*pick_xy, *place_xy))
+
+    def make_plan(kinematics, start):
+        if arguments.taught_hover:
+            return plan_taught_pickup_hover(kinematics, start, pick_xy, profile.alignment.hover)
+        plan = plan_pick_place(kinematics, start, pick_xy, place_xy)
+        return hover_only(plan) if arguments.hover_only else plan
+
+    hover_test = arguments.hover_only or arguments.taught_hover
 
     # The camera calibration, if it has been run, corrects the joint angles and link lengths
     correction = saved_correction_or_none()
@@ -120,12 +146,10 @@ def main(argv=None):
     # Step 1: dry run plans from the park pose with the firmware limits, without the arm
     if arguments.dry_run:
         try:
-            plan = plan_pick_place(offline_kinematics(correction), park_pwm(), pick_xy, place_xy)
+            plan = make_plan(offline_kinematics(correction), park_pwm())
         except PlanError as exc:
             print("Cannot plan: " + str(exc))
             return 1
-        if arguments.hover_only:
-            plan = hover_only(plan)
         print_plan(plan, None)
         return 0
 
@@ -137,15 +161,12 @@ def main(argv=None):
         arm.enable_at_park()
 
         # Hovering never touches the gripper, so it does not need the gripper calibration
-        if arm.gripper is None and not arguments.hover_only:
+        if arm.gripper is None and not hover_test:
             print("The gripper is not calibrated. Run python tools/servo-calibration/calibration_gui.py first.")
             return 1
 
         # Step 3: plan from where the arm actually is, and show the whole plan first
-        plan = plan_pick_place(arm.kinematics, arm.joint_pwm(), pick_xy, place_xy)
-        if arguments.hover_only:
-            plan = hover_only(plan)
-            print("Hover only: the arm stops at each hover point and never descends.")
+        plan = make_plan(arm.kinematics, arm.joint_pwm())
         print_plan(plan, arm)
 
         # Step 4: run it, one confirmed step at a time
@@ -153,6 +174,9 @@ def main(argv=None):
         if not finished:
             print("Stopped. The arm holds its last pose.")
             return 1
+        if hover_test:
+            print("Hover test complete. The arm holds its last pose.")
+            return 0
 
         answer = input("Done. Park and disable PWM? [y/N] ").strip().lower()
         if answer == "y":

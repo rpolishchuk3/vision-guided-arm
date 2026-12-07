@@ -14,6 +14,7 @@ BRIDGE = compile((ESP32 / 'serial_bridge.py').read_bytes(), 'serial_bridge.py', 
 # Wrist roll (S5) stays inside its 500-1500 us firmware range
 START = (1500, 497, 1500, 1500, 1400)
 TARGET = (1800, 760, 1220, 1700, 1310)
+PARK = tuple(CONFIG['PARK_POSITION'][motor] for motor in range(1, 7))
 
 
 class EndSimulation(Exception):
@@ -86,10 +87,14 @@ def sync_command(start=START, target=TARGET):
     return 'sync ' + ' '.join(map(str, (*start, *target)))
 
 
+def park_command(start=(*START, 1900), target=PARK):
+    return 'park ' + ' '.join(map(str, (*start, *target)))
+
+
 class BridgeTests(unittest.TestCase):
     def test_common_progress_respects_each_joint_and_leaves_gripper_alone(self):
         frames, writes, disabled, settings = simulate([(40, sync_command())])
-        self.assertIn((20, ['cap', 'sync']), frames)
+        self.assertIn((40, ['cap', 'sync']), frames)
         duration = max(math.ceil(1000 * max(1.875 * abs(b - a) / settings[i]['speed'],
                                             math.sqrt(5.773503 * abs(b - a) / settings[i]['accel']), 0.1))
                        for i, (a, b) in enumerate(zip(START, TARGET), 1))
@@ -128,13 +133,32 @@ class BridgeTests(unittest.TestCase):
                 self.assertEqual(len(disabled), 6 if command == 'stop' else 0)
 
     def test_existing_motion_and_parking(self):
-        frames, _, disabled, _ = simulate([(40, 'move 1 1600'), (60, sync_command()), (2400, 'park')])
-        self.assertIn((60, ['sync', 'busy']), frames)
+        start = (1600, *START[1:], 1900)
+        frames, writes, disabled, _ = simulate([(60, 'move 1 1600'), (80, sync_command()),
+                                                (2400, park_command(start))])
+        self.assertIn((80, ['sync', 'busy']), frames)
         self.assertTrue(any(f == ['s', 1, 1600, False] for _, f in frames))
+        self.assertTrue(any(f == ['pk', *PARK] for _, f in frames))
+        settled = [t for t, f in frames if t > 2400 and f[0] == 's' and f[2] is not None and not f[3]]
+        self.assertEqual(len(set(settled)), 1)
         settling = next(t for t, f in frames if f == ['park', 'settling'])
         done = next(t for t, f in frames if f == ['park', 'done'])
         self.assertEqual(done - settling, 1000)
+        self.assertEqual({motor: pulse for t, motor, pulse in writes if t >= 2400},
+                         dict(enumerate(PARK, 1)))
         self.assertEqual(disabled, [(done, i) for i in range(1, 7)])
+
+    def test_park_requires_checked_start_and_destination(self):
+        for command, reply in (
+            ('park', ['park', 'preflight']),
+            (park_command(target=(2400, 900, 2000, 2200, 1500, 1800)), ['park', 'preflight']),
+            (park_command(start=(1600, *START[1:], 1900)), ['park', 'start', 1]),
+        ):
+            with self.subTest(command=command):
+                frames, writes, disabled, _ = simulate([(60, command)])
+                self.assertTrue(any(frame == reply for _, frame in frames))
+                self.assertFalse(writes)
+                self.assertFalse(disabled)
 
 
 if __name__ == '__main__':

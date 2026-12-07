@@ -45,7 +45,7 @@ PURPLE = (255, 0, 255)
 class FrameSource:
     """Frames from a camera, or the same still image again and again."""
 
-    def __init__(self, camera_index, image_path=None, frame_size=None):
+    def __init__(self, camera_index, image_path=None, frame_size=None, *, wrist=False):
         self.capture = None
         self.image = None
 
@@ -54,9 +54,18 @@ class FrameSource:
             if self.image is None:
                 raise SystemExit("Could not read image " + image_path)
         else:
-            self.capture = cv2.VideoCapture(camera_index)
+            # OpenCV can fall back from a busy USB camera to FireWire camera 0.
+            # Indices of 100 or greater already select an OpenCV backend.
+            usb_wrist = wrist and sys.platform.startswith("linux") and 0 <= camera_index < 100
+            if usb_wrist:
+                self.capture = cv2.VideoCapture(camera_index, cv2.CAP_V4L2)
+            else:
+                self.capture = cv2.VideoCapture(camera_index)
             if not self.capture.isOpened():
                 self.capture.release()
+                if usb_wrist:
+                    raise SystemExit(f"Could not open USB wrist camera /dev/video{camera_index}. "
+                                     "Check the camera index and close other camera viewers.")
                 raise SystemExit("Could not open camera {}".format(camera_index))
             if frame_size is not None:
                 self.capture.set(cv2.CAP_PROP_FRAME_WIDTH, frame_size[0])
@@ -446,9 +455,9 @@ def main():
             run_setup(source)
         else:
             if wrist_tracker is not None:
-                wrist_source = FrameSource(args.wrist_camera, frame_size=wrist_tracker.calibration.frame_size)
+                wrist_source = FrameSource(args.wrist_camera, frame_size=wrist_tracker.calibration.frame_size, wrist=True)
             elif args.pickup_pixel is not None:
-                wrist_source = FrameSource(args.wrist_camera)
+                wrist_source = FrameSource(args.wrist_camera, wrist=True)
             run_tracking(source, wrist_source, wrist_tracker, pickup_pixel=args.pickup_pixel,
                          grasp_z_mm=args.grasp_z_mm, piece_top_mm=args.piece_top_mm,
                          identify_pieces=args.pieces, use_tag_pose=args.tag_pose, wrist_color=wrist_color)

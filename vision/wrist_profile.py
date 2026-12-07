@@ -53,6 +53,7 @@ class WristProfile:
     camera_above_tcp_mm: float = WRIST_CAMERA_ABOVE_TCP_MM
     grasp_radius_px: float | None = None
     coarse_min_pixels: int = PICKUP_COARSE_MIN_PIXELS
+    lower_alignment: WristAlignment | None = None
 
     @property
     def settings(self):
@@ -64,6 +65,27 @@ def finite_numbers(values, count):
     if len(values) != count or not all(type(value) in (int, float) and math.isfinite(value) for value in values):
         raise ValueError("Expected finite numeric values in the wrist profile.")
     return values
+
+
+def read_alignment(saved, frame_size):
+    if saved is None:
+        return None
+    hover = saved["hover"]
+    tcp = finite_numbers(hover["tcp"], 3)
+    pitch, roll = finite_numbers((hover["pitch_deg"], hover["roll_deg"]), 2)
+    first, second = saved["mapping"]
+    a, b = first = finite_numbers(first, 2)
+    c, d = second = finite_numbers(second, 2)
+    determinant = a * d - b * c
+    if not math.isfinite(determinant) or determinant == 0:
+        raise ValueError("Invalid wrist alignment mapping.")
+    centroid = saved.get("pickup_centroid")
+    if centroid is not None:
+        u, v = centroid = finite_numbers(centroid, 2)
+        width, height = frame_size
+        if not 0 <= u < width or not 0 <= v < height:
+            raise ValueError("Taught pickup centroid is outside the frame.")
+    return WristAlignment(HoverPose(tcp, pitch, roll), (first, second), centroid)
 
 
 def load_wrist_profile(path=PROFILE_PATH):
@@ -101,25 +123,10 @@ def load_wrist_profile(path=PROFILE_PATH):
         if type(coarse_min_pixels) is not int or coarse_min_pixels < 1:
             raise ValueError("Invalid minimum orange pixel count.")
 
-        alignment = None
-        if data["alignment"] is not None:
-            saved = data["alignment"]
-            hover = saved["hover"]
-            tcp = finite_numbers(hover["tcp"], 3)
-            pitch, roll = finite_numbers((hover["pitch_deg"], hover["roll_deg"]), 2)
-            first, second = saved["mapping"]
-            a, b = first = finite_numbers(first, 2)
-            c, d = second = finite_numbers(second, 2)
-            determinant = a * d - b * c
-            if not math.isfinite(determinant) or determinant == 0:
-                raise ValueError("Invalid wrist alignment mapping.")
-            centroid = saved.get("pickup_centroid")
-            if centroid is not None:
-                u, v = centroid = finite_numbers(centroid, 2)
-                if not 0 <= u < width or not 0 <= v < height:
-                    raise ValueError("Taught pickup centroid is outside the frame.")
-            alignment = WristAlignment(HoverPose(tcp, pitch, roll), (first, second), centroid)
-        return WristProfile(camera, pickup, radius, frame_size, step, alignment, offset, grasp_radius, coarse_min_pixels)
+        alignment = read_alignment(data["alignment"], frame_size)
+        lower_alignment = read_alignment(data.get("lower_alignment"), frame_size)
+        return WristProfile(camera, pickup, radius, frame_size, step, alignment, offset, grasp_radius,
+                            coarse_min_pixels, lower_alignment)
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
         raise ValueError(f"Invalid wrist profile {path.name}: {exc}") from exc
 

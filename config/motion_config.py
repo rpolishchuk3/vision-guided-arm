@@ -82,10 +82,11 @@ TRANSIT_MIN_Z_MM = HANDLE_TOP_MM + GRASP_Z_MM + TRANSIT_MARGIN_MM
 BOARD_KEEPOUT_MARGIN_MM = 30.0
 
 # Pose to wait in above the board centre, between moves and before parking. The board centre in
-# board mm is half the grid, (87, 87) with 58 mm cells. READY_Z_MM must be reachable straight
-# down above the centre cell.
+# board mm is half the grid, (87, 87) with 58 mm cells. The tilt gives the wrist enough travel
+# to reach this height with the current arm geometry.
 READY_BOARD_MM = (CELL_MM * GRID_CELLS / 2, CELL_MM * GRID_CELLS / 2)
-READY_Z_MM = 100.0
+READY_Z_MM = 85.0
+READY_PITCH_DEG = -70.0
 
 # Step 4: gripper orientation
 

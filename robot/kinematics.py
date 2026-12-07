@@ -88,10 +88,21 @@ class ArmKinematics:
 
     correction is an optional robot.kinematic_correction.KinematicCorrection fitted from camera
     measurements. Its joint offsets are added to the angles the calibration curves give, and its
-    link lengths replace the measured ones. Without it the model is exactly the measured one."""
+    link lengths replace the measured ones. Without it the model is exactly the measured one.
+    joint_offsets_deg are the hand-taught offsets, by default HAND_TAUGHT_JOINT_OFFSETS_DEG: IK
+    turns angle + offset into a pulse, and FK turns a pulse into its angle - offset."""
 
-    def __init__(self, calibrations, servo_limits, correction=None, lateral_mm=None):
+    def __init__(self, calibrations, servo_limits, correction=None, lateral_mm=None, joint_offsets_deg=None):
         self.correction = correction
+        # Hand-taught joint offsets (geometry_config.HAND_TAUGHT_JOINT_OFFSETS_DEG unless given):
+        # an angle needs the pulse of angle + offset, and a pulse means its angle - offset
+        if joint_offsets_deg is None:
+            hand_offsets = []
+            for joint in geom.JOINTS:
+                hand_offsets.append(geom.HAND_TAUGHT_JOINT_OFFSETS_DEG[joint])
+            self.hand_offsets = tuple(hand_offsets)
+        else:
+            self.hand_offsets = tuple(joint_offsets_deg)
         # Sideways grip point offset used by both FK and IK, so it is applied exactly once each way
         if lateral_mm is None:
             self.lateral_mm = geom.LATERAL_TCP_OFFSET_MM
@@ -122,15 +133,21 @@ class ArmKinematics:
             slope = max(abs((b[1] - a[1]) / (b[0] - a[0]))
                         for a, b in zip(calibration.curve, calibration.curve[1:]))
             self.axes.append(_CalibratedAxis(calibration, reference, direction, (lo, hi), bounds, slope))
-        # The usable angles move with the fitted offsets. axis.angle_limits keeps the uncorrected ones.
+        # The angle added to each calibrated angle: the fitted correction offset minus the
+        # hand-taught offset. self.offsets keeps the fitted correction alone.
+        shifts = []
+        for fitted, hand in zip(self.offsets, self.hand_offsets):
+            shifts.append(fitted - hand)
+        self.angle_shifts = tuple(shifts)
+        # The usable angles move with the shifts. axis.angle_limits keeps the uncorrected ones.
         corrected_limits = []
-        for axis, offset in zip(self.axes, self.offsets):
+        for axis, offset in zip(self.axes, self.angle_shifts):
             corrected_limits.append((axis.angle_limits[0] + offset, axis.angle_limits[1] + offset))
         self.angle_limits = tuple(corrected_limits)
 
     def pwm_to_angles(self, pwm):
         angles = []
-        for i, pulse, axis, offset in zip(geom.JOINTS, _joint_values(pwm), self.axes, self.offsets):
+        for i, pulse, axis, offset in zip(geom.JOINTS, _joint_values(pwm), self.axes, self.angle_shifts):
             lo, hi = axis.pwm_limits
             if not lo <= pulse <= hi:
                 raise ValueError(f'S{i} PWM must be in its calibrated range {lo}–{hi} µs.')
@@ -139,8 +156,9 @@ class ArmKinematics:
 
     def angles_to_pwm(self, angles_deg):
         pwm = []
-        for i, corrected, axis, offset in zip(geom.JOINTS, _joint_values(angles_deg), self.axes, self.offsets):
-            # Remove the fitted offset to get the angle the calibration curve describes
+        for i, corrected, axis, offset in zip(geom.JOINTS, _joint_values(angles_deg), self.axes, self.angle_shifts):
+            # Remove the shift (fitted offset minus hand-taught offset) to get the angle the
+            # calibration curve describes
             angle = corrected - offset
             lo, hi = axis.pwm_limits
             amin, amax = axis.angle_limits

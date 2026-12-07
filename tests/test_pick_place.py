@@ -11,7 +11,9 @@ from config import motion_config as cfg
 from robot.pick_place import (GripperStep, PlanError, Waypoint, check_transit, column_heights, fingertip_drop_mm,
                               hover_only, offline_kinematics, over_board, park_pwm, piece_tilt_deg,
                               pitch_candidates, place_height_mm, plan_pick_place, roll_candidates, tool_rotation)
+from scripts import pick_place_demo
 from vision.board import cell_center_arm
+from vision.wrist_profile import HoverPose, WristAlignment
 
 
 # Commanded pulses are whole microseconds, so a reached point differs slightly from the target
@@ -118,11 +120,12 @@ class PickPlaceTests(unittest.TestCase):
                     self.assertAlmostEqual(lowest_edge, cfg.PLACE_DROP_MM, places=6)
 
     def test_straight_down_moves_leave_the_wrist_roll_alone(self):
-        # Middle row only: every pose is straight down, so S5 keeps its park pulse throughout
+        # Middle row visits are straight down, and the tilted ready pose also keeps the current roll.
         plan = self.plan((1, 0), (1, 2))
         for step in plan.steps:
             if isinstance(step, Waypoint):
-                self.assertEqual(step.pitch_deg, cfg.PREFERRED_PITCH_DEG)
+                pitch = cfg.READY_PITCH_DEG if step.label == "ready above the board" else cfg.PREFERRED_PITCH_DEG
+                self.assertEqual(step.pitch_deg, pitch)
                 self.assertEqual(step.pwm[4], self.start[4])
         self.assertAlmostEqual(plan.piece_tilt_deg, 0.0, places=6)
         self.assertAlmostEqual(plan.place_z, cfg.GRASP_Z_MM + cfg.PLACE_DROP_MM, places=6)
@@ -163,11 +166,15 @@ class PickPlaceTests(unittest.TestCase):
         self.assertAlmostEqual(place_height_mm(14.0, 0.0), 14.0 + cfg.PLACE_DROP_MM)
 
     def test_safety_offset_lifts_grasp_and_release_and_keeps_a_descent(self):
-        flat = self.plan((1, 1), (1, 0))
         with mock.patch.object(cfg, "DESCENT_SAFETY_OFFSET_MM", 40.0):
             lifted = self.plan((1, 1), (1, 0))
-        self.assertAlmostEqual(lifted.grasp_z, flat.grasp_z + 40.0)
-        self.assertAlmostEqual(lifted.place_z, flat.place_z + 40.0)
+        # A raised column can require a different pitch, which changes the nominal grasp height.
+        grasp_index = next(index for index, step in enumerate(lifted.steps)
+                           if isinstance(step, GripperStep) and step.action == "grip")
+        grasp = lifted.steps[grasp_index - 1]
+        nominal_grasp = cfg.GRASP_Z_MM + fingertip_drop_mm(grasp.pitch_deg, grasp.roll_deg)
+        self.assertAlmostEqual(lifted.grasp_z, nominal_grasp + 40.0)
+        self.assertAlmostEqual(lifted.place_z, place_height_mm(nominal_grasp, lifted.piece_tilt_deg) + 40.0)
         self.assertIn("SAFETY", lifted.warnings[0])
 
         # Every hover point is at least MIN_DESCENT_MM above the bottom of its descent
@@ -214,6 +221,46 @@ class PickPlaceTests(unittest.TestCase):
             if isinstance(step, Waypoint) and step.label.startswith("hover") and first_hover is None:
                 first_hover = index
         self.assertLess(first_gripper, first_hover)
+
+    def test_hover_demo_holds_after_the_final_waypoint(self):
+        arm = mock.Mock(kinematics=self.kinematics)
+        arm.joint_pwm.return_value = self.start
+        with (mock.patch.object(pick_place_demo, "Arm", return_value=arm),
+              mock.patch.object(pick_place_demo, "saved_correction_or_none", return_value=None),
+              mock.patch("builtins.print"),
+              mock.patch("builtins.input", side_effect=[""] * 4) as confirm):
+            result = pick_place_demo.main(["--pick-cell", "1", "1", "--place-cell", "0", "2", "--hover-only"])
+
+        self.assertEqual(result, 0)
+        self.assertEqual(confirm.call_count, 4)
+        self.assertEqual(arm.move_joints.call_count, 4)
+        arm.park.assert_not_called()
+        arm.disconnect.assert_called_once()
+
+    def test_taught_hover_demo_sets_the_camera_roll_before_approaching(self):
+        taught = HoverPose((81.0, -57.9, 59.9), -75.0, self.kinematics.pwm_to_angles((*self.start[:4], 1000))[4])
+        profile = mock.Mock(alignment=WristAlignment(taught, ((0.1, 0.0), (0.0, 0.1)), (334.4, 332.9)))
+        arm = mock.Mock(kinematics=self.kinematics, gripper=None)
+        arm.joint_pwm.return_value = self.start
+        with (mock.patch.object(pick_place_demo, "Arm", return_value=arm),
+              mock.patch.object(pick_place_demo, "load_wrist_profile", return_value=profile),
+              mock.patch.object(pick_place_demo, "saved_correction_or_none", return_value=None),
+              mock.patch("builtins.print"),
+              mock.patch("builtins.input", side_effect=[""] * 3)):
+            result = pick_place_demo.main(["--pick-xy", "78.4", "-55.6", "--taught-hover"])
+
+        self.assertEqual(result, 0)
+        ready, rolled, pickup = (call.args[0] for call in arm.move_joints.call_args_list)
+        self.assertEqual(ready[4], self.start[4])
+        self.assertEqual(rolled, (*ready[:4], 1000))
+        self.assertEqual(pickup[4], 1000)
+        pose = self.kinematics.forward_pwm(pickup)
+        self.assertLess(math.dist(pose.tcp, (78.4, -55.6, 59.9)), PULSE_ROUNDING_MM)
+        self.assertAlmostEqual(pose.pitch_deg, taught.pitch_deg, delta=0.2)
+        arm.grip.assert_not_called()
+        arm.release.assert_not_called()
+        arm.park.assert_not_called()
+        arm.disconnect.assert_called_once()
 
     def test_moves_over_the_board_stay_above_the_transit_height(self):
         plan = self.plan((2, 0), (0, 2))
