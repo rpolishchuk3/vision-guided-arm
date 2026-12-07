@@ -250,6 +250,8 @@ The button is available with a serial bridge that advertises parking support. Th
 
 ### Cartesian control
 
+For camera-measured XYZ feedback using S1–S3, see [Overhead XYZ visual servoing](#overhead-xyz-visual-servoing).
+
 The origin is on the table below S1, with +Z up and +X along the straight horizontal arm. The right-hand rule defines +Y. TCP coordinates are in millimeters. Angles use the kinematic reference and are in degrees. Pitch is S2 + S3 + S4 in the plane defined by the base. Roll is S5, positive counterclockwise as viewed from the front of the gripper. The reference PWM values in `config/geometry_config.py` give TCP (UPPER_ARM_MM + FOREARM_MM + TOOL_MM, 0, BASE_HEIGHT_MM), currently (323, 0, 115), and zero pitch and roll. TOOL_MM (113) runs from the wrist pitch axis to the grip point between the jaws. The FK result includes the S1–S4 axis points and TCP. S5 roll does not move the TCP in this model.
 
 1. Connect to load the board's PWM limits. With known, settled commands on S1–S5, the GUI displays the estimated current pose.
@@ -257,6 +259,28 @@ The origin is on the table below S1, with +Z up and +X along the straight horizo
 3. With a bridge that supports synchronized motion, click **Move to Target** to send the validated move. Recalculate after changing the target fields or starting pose. S6 is unaffected. **Hold / cancel motion** and **Disable all PWM** remain available during the move.
 
 The path check uses calibrated angles and the synchronized PWM profile to check a 10 mm table clearance for the modeled link centerlines and TCP. It does not model arm thickness, self-collisions, workpieces, or other obstacles. The path is an interpolation in joint PWM space. The TCP can follow a curved path. Coordinates and angles are estimates derived from commanded pulses.
+
+### Overhead XYZ visual servoing
+
+This commissioning mode uses the four board tags and gripper tag 4 to measure the grip point in arm-frame millimeters. It calibrates a local 3 × 3 Jacobian by moving one primary joint at a time and measuring the response. S4 can compensate pitch during both the probes and the corrections. S5 holds its starting PWM and S6 stays independent. The controller applies a damped inverse, limits each correction, and updates the Jacobian from settled measurements. Direction reversals and backlash take-up are excluded from the updates.
+
+1. Calibrate the **overhead** lens at its operating focus and resolution. Supply at least eight usable checkerboard photos. Use the number of inner corners on your board.
+
+   ```bash
+   python3 -m vision.calibrate_wrist overhead_photos overhead_camera.npz --cols 9 --rows 6
+   python3 -m vision.viewer --camera 0 --setup
+   python3 -m scripts.servo_xyz --camera 0 --calibration overhead_camera.npz --measure
+   ```
+
+2. With the arm stationary, verify the reported X, Y and Z against the real grip point. Check the board center and axes, tag 4 size, rigid `TAG_GRIP_OFFSET_MM`, and `BOARD_SURFACE_Z_MM`. Verify the offset at the jaw opening you will use. The default pitch compensation assumes that the gripper tag face is perpendicular to the tool axis. Measure S1–S3 backlash in joint degrees and set `BACKLASH_DEG` in `config/xyz_servo_config.py`. Verify the workspace and joint limits, then tune the probe size, settling time, and measurement noise threshold before changing gain or damping.
+3. Close the GUI and any camera previews. Start with the controller running, S1–S5 enabled, and the gripper at a physically verified clear hover. Replace `X_MM`, `Y_MM`, and `Z_MM` with a nearby target based on the measured grip point. Use the verified hover Z for the first horizontal move. The command requires typing `MOVE` before it opens serial. **Ctrl+C** requests a hold.
+
+   ```bash
+   python3 -m scripts.servo_xyz --camera 0 --calibration overhead_camera.npz --target X_MM Y_MM Z_MM
+   python3 -m scripts.servo_xyz --camera 0 --calibration overhead_camera.npz --cell 1 1 --z Z_MM
+   ```
+
+4. Commission one axis at a time at hover. Try a small move and its reverse in X, then Y, then Z. Check the measured XYZ, the physically observed gripper orientation, and the backlash and Jacobian messages. After that, test a nearby diagonal move and a reachable cell. Reposition to a verified local hover before testing a cell outside the configured run radius. The run stops on missing tags, poor conditioning, out-of-range moves, repeated stalls, or an exhausted travel or iteration budget.
 
 ### Software tests
 

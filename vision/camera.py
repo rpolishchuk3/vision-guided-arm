@@ -38,7 +38,7 @@ class Effector:
     tilt_deg: float | None = None
 
 
-def estimate_camera(board_tags, layout, frame_width, frame_height):
+def estimate_camera(board_tags, layout, frame_width, frame_height, *, calibrated_matrix=None):
     """Where the camera is relative to the board, from the visible board tags, or None."""
 
     board_points, image_points, used_ids = board_tag_points(board_tags, layout)
@@ -58,10 +58,12 @@ def estimate_camera(board_tags, layout, frame_width, frame_height):
     # Starting guess for the focal length in pixels
     focal = float(frame_width)
 
-    for attempt in range(6):
-        matrix = np.array([[focal, 0.0, center_u],
-                           [0.0, focal, center_v],
-                           [0.0, 0.0, 1.0]])
+    for attempt in range(1 if calibrated_matrix is not None else 6):
+        matrix = calibrated_matrix
+        if matrix is None:
+            matrix = np.array([[focal, 0.0, center_u],
+                               [0.0, focal, center_v],
+                               [0.0, 0.0, 1.0]])
 
         ok, rotation_vector, translation = cv2.solvePnP(object_array, image_array, matrix, None)
         if not ok:
@@ -73,7 +75,7 @@ def estimate_camera(board_tags, layout, frame_width, frame_height):
         height = abs(float(position[2][0]))
 
         # The estimated height grows with the focal length, so scale it to the measured height
-        if abs(height - cfg.CAMERA_HEIGHT_MM) < 1.0:
+        if calibrated_matrix is not None or abs(height - cfg.CAMERA_HEIGHT_MM) < 1.0:
             break
         focal = focal * cfg.CAMERA_HEIGHT_MM / height
 

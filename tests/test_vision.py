@@ -23,6 +23,7 @@ from vision.pickup import (OrangeTargetUnavailable, WristCentroidWindow, coarse_
 from vision.rim_depth import RimDepthCheck
 from vision.tracker import BoardTracker
 from vision.wrist import WristCalibration, WristTracker
+from vision.xyz_tracking import OverheadXYZ
 from vision.wrist_profile import WristColor
 
 
@@ -466,6 +467,22 @@ class VisionTests(unittest.TestCase):
         with patch("vision.camera.cv2.solvePnPGeneric", return_value=(2, rotations, translations, errors)):
             with self.assertRaisesRegex(ValueError, "orientation is ambiguous"):
                 locate_effector_from_tag_pose(camera, np.zeros((4, 2)))
+
+    def test_calibrated_overhead_recovers_grip_xyz_from_rendered_tags(self):
+        from unittest.mock import Mock
+
+        frame = self.scene.render(gripper=(45.0, 95.0, 65.0 + cfg.TAG_TO_EFFECTOR_MM))
+        lens = WristCalibration(self.scene.matrix, np.zeros(5), (WIDTH, HEIGHT))
+        source = Mock()
+        source.read.return_value = frame
+        with patch('vision.xyz_tracking.load_layout', return_value=self.layout):
+            meter = OverheadXYZ(source, lens)
+        measured = meter.measure()
+        np.testing.assert_allclose(measured, (*board_geometry.board_to_arm(45, 95), 65), atol=6)
+        source.read.return_value = self.scene.render(gripper=(45.0, 95.0, 65.0 + cfg.TAG_TO_EFFECTOR_MM),
+                                                     hidden_tags=(0,))
+        with self.assertRaisesRegex(ValueError, 'all four'):
+            meter.measure()
 
     def test_occluded_target_cannot_drive_an_overhead_move(self):
         occluded = ApproachObservation(None, (150, 2), 55)
