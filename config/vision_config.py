@@ -76,16 +76,18 @@ ARUCO_DICTIONARY = "DICT_4X4_50"
 # Board tags: black square size, and how far a measured tag may be from it after setup
 BOARD_TAG_MM = 48.0
 BOARD_TAG_TOLERANCE_MM = 4.0
+# A larger subpixel window can pull a corner toward tape near a board tag.
+OVERHEAD_CORNER_REFINEMENT_PX = 3
 
-# Printed grid
-CELL_MM = 60.0
+# The installed board measures 179 mm across all three cells.
 GRID_CELLS = 3
+CELL_MM = 179.0 / GRID_CELLS
 
 # Tag on top of the gripper
 GRIPPER_TAG_ID = 4
 
 # Black square size of the gripper tag, measured
-GRIPPER_TAG_MM = 18.0
+GRIPPER_TAG_MM = 36.0
 
 # Measured: from the gripper tag's surface to the middle of the effector (the point between
 # the jaws that the arm positions), along the gripper with the jaws closed on a piece. Tag top

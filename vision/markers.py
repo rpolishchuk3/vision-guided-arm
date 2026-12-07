@@ -11,7 +11,7 @@ BOARD_TAG_IDS = (0, 1, 2, 3)
 KNOWN_TAG_IDS = BOARD_TAG_IDS + (cfg.GRIPPER_TAG_ID, cfg.WRIST_TAG_ID)
 
 
-def create_detector():
+def create_detector(*, corner_refinement_window=None):
     dictionary = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, cfg.ARUCO_DICTIONARY))
 
     if hasattr(cv2.aruco, "ArucoDetector"):
@@ -21,6 +21,8 @@ def create_detector():
 
     # Sub-pixel corners make every position computed from them more accurate
     parameters.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+    if corner_refinement_window is not None:
+        parameters.cornerRefinementWinSize = corner_refinement_window
 
     detector = {"dictionary": dictionary, "parameters": parameters, "new_api": None}
     if hasattr(cv2.aruco, "ArucoDetector"):

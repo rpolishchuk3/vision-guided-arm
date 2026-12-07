@@ -23,7 +23,7 @@ if not __package__:
 from config import vision_config as cfg
 from config.motion_config import HANDLE_TOP_MM
 from vision import board as board_geometry
-from vision.camera import point_below
+from vision.camera import point_below, undistort_overhead_frame
 from vision.markers import BOARD_TAG_IDS, board_tags_only, create_detector, detect_tags
 from vision.pickup import Piece, colored_pieces, largest_orange_component, orange_centers, wrist_xy_mask
 from vision.tracker import BoardTracker
@@ -162,11 +162,12 @@ def draw_text(image, lines):
         cv2.putText(image, lines[index], (15, 35 + 32 * index), cv2.FONT_HERSHEY_SIMPLEX, 0.7, YELLOW, 2)
 
 
-def run_setup(source):
+def run_setup(source, calibration=None):
     """Click the 4 outer grid corners in any order; the tag positions on the sheet are then saved."""
 
     window = "Board setup"
-    detector = create_detector()
+    detector = create_detector(
+        corner_refinement_window=cfg.OVERHEAD_CORNER_REFINEMENT_PX if calibration is not None else None)
     clicks = []
     state = {"scale": 1.0}
 
@@ -188,6 +189,8 @@ def run_setup(source):
 
     while True:
         frame = source.read()
+        if calibration is not None:
+            frame = undistort_overhead_frame(frame, calibration)
         state["scale"] = display_scale(frame)
         board_tags = board_tags_only(detect_tags(detector, frame))
 
@@ -230,7 +233,7 @@ def run_setup(source):
 
             layout = board_geometry.compute_layout(board_tags, corners)
 
-            # Each printed tag is 50 mm, so a wrong click shows up as a wrong size
+            # A wrong click can give the printed tags the wrong size in the layout.
             if not board_geometry.check_tag_sizes(layout):
                 print("Not saved. Press r and click the corners again, exactly on the line crossings.")
                 continue
@@ -379,6 +382,7 @@ def run_tracking(source, wrist_source=None, wrist_tracker=None, *, pickup_pixel=
 def main():
     parser = argparse.ArgumentParser(description="Board and effector tracking with optional wrist-camera height")
     parser.add_argument("--setup", action="store_true", help="click the grid corners and save the tag layout")
+    parser.add_argument("--calibration", type=Path, help="overhead lens calibration .npz for --setup")
     parser.add_argument("--camera", type=int, default=cfg.CAMERA_INDEX, help="OpenCV camera index")
     parser.add_argument("--image", help="use a still image instead of the camera")
     parser.add_argument("--pieces", action="store_true", help="label red X and blue O targets in the overhead view")
@@ -392,6 +396,15 @@ def main():
     parser.add_argument("--grasp-z-mm", type=float, help="configured jaw contact height above the board")
     parser.add_argument("--piece-top-mm", type=float, help="orange cylinder top height above the board")
     args = parser.parse_args()
+
+    overhead_calibration = None
+    if args.calibration is not None:
+        if not args.setup:
+            parser.error("--calibration is used with --setup")
+        try:
+            overhead_calibration = WristCalibration.load(args.calibration)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            parser.error("could not load overhead calibration: {}".format(error))
 
     if args.tag_pose and (args.setup or args.wrist_calibration is not None):
         parser.error("--tag-pose requires overhead tracking without marker-based wrist Z")
@@ -439,11 +452,12 @@ def main():
         except (OSError, ValueError) as error:
             parser.error(str(error))
 
-    source = FrameSource(args.camera, args.image)
+    frame_size = overhead_calibration.frame_size if overhead_calibration is not None else None
+    source = FrameSource(args.camera, args.image, frame_size=frame_size)
     wrist_source = None
     try:
         if args.setup:
-            run_setup(source)
+            run_setup(source, overhead_calibration)
         else:
             if wrist_tracker is not None:
                 wrist_source = FrameSource(args.wrist_camera, frame_size=wrist_tracker.calibration.frame_size)
@@ -453,7 +467,7 @@ def main():
                          grasp_z_mm=args.grasp_z_mm, piece_top_mm=args.piece_top_mm,
                          identify_pieces=args.pieces, use_tag_pose=args.tag_pose, wrist_color=wrist_color)
     except ValueError as error:
-        if wrist_source is None:
+        if wrist_source is None and overhead_calibration is None:
             raise
         raise SystemExit(str(error)) from error
     finally:

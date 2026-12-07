@@ -268,7 +268,7 @@ This commissioning mode uses the four board tags and gripper tag 4 to measure th
 
    ```bash
    python3 -m vision.calibrate_wrist overhead_photos overhead_camera.npz --cols 9 --rows 6
-   python3 -m vision.viewer --camera 0 --setup
+   python3 -m vision.viewer --camera 0 --setup --calibration overhead_camera.npz
    python3 -m scripts.servo_xyz --camera 0 --calibration overhead_camera.npz --measure
    ```
 

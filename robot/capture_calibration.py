@@ -3,7 +3,7 @@ import os
 
 os.makedirs("overhead_photos", exist_ok=True)
 
-cap = cv2.VideoCapture(0)
+cap = cv2.VideoCapture(300)
 
 count = 0
 while os.path.exists(f"overhead_photos/photo_{count:03d}.png"):

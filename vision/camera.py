@@ -1,10 +1,12 @@
 """Camera position from the board tags, and the 3D position of the effector from the gripper tag.
 
-The lens is treated as distortion-free with its centre in the middle of the image. The focal
-length is scaled until the camera height matches CAMERA_HEIGHT_MM, so no checkerboard is needed.
+The pose functions expect distortion-free image points. With no calibrated matrix, the
+principal point is assumed to be at image center and the focal length is estimated using
+CAMERA_HEIGHT_MM.
 """
 
 from dataclasses import dataclass
+import logging
 import math
 
 import cv2
@@ -12,6 +14,19 @@ import numpy as np
 
 from config import vision_config as cfg
 from vision.board import board_tag_points
+
+
+logger = logging.getLogger(__name__)
+
+
+def undistort_overhead_frame(frame, calibration):
+    """Keep the calibrated pixel coordinate system while correcting lens distortion."""
+    height, width = frame.shape[:2]
+    if (width, height) != calibration.frame_size:
+        expected_width, expected_height = calibration.frame_size
+        raise ValueError(f'Overhead frame is {width}x{height}, but lens calibration is '
+                         f'{expected_width}x{expected_height}.')
+    return cv2.undistort(frame, calibration.matrix, calibration.distortion)
 
 
 @dataclass(frozen=True)
@@ -134,20 +149,26 @@ def locate_effector_from_tag_pose(camera, tag_corners):
 
     candidates = []
     offset = np.asarray(cfg.TAG_GRIP_OFFSET_MM, dtype=np.float64)
-    for rotation_vector, translation, error in zip(rotations, translations, errors.ravel()):
+    for index, (rotation_vector, translation, error) in enumerate(zip(rotations, translations, errors.ravel()), 1):
         tag_rotation = cv2.Rodrigues(rotation_vector)[0]
         tag_center = translation.ravel()
         normal = tag_rotation[:, 2]
+        logger.debug('Tag 4 pose %d reprojection error %.3f px (limit %.3f px).',
+                     index, error, cfg.GRIPPER_TAG_MAX_REPROJECTION_PX)
         if not math.isfinite(error) or error > cfg.GRIPPER_TAG_MAX_REPROJECTION_PX:
             continue
         if tag_center[2] <= 0 or np.dot(normal, tag_center) >= 0:
+            logger.debug('Tag 4 pose %d has invalid depth or faces away from the camera.', index)
             continue
         board_normal = camera.rotation.T @ normal
         tilt = math.degrees(math.acos(float(np.clip(camera.up_sign * board_normal[2], -1, 1))))
         grip_camera = tag_center + tag_rotation @ offset
         grip_board = camera.rotation.T @ (grip_camera - camera.translation.ravel())
         if grip_camera[2] <= 0 or not np.isfinite(grip_board).all() or not math.isfinite(tilt):
+            logger.debug('Tag 4 pose %d has invalid grip-point depth, position, or tilt.', index)
             continue
+        logger.debug('Tag 4 pose %d grip (board X, board Y, height above board) %s mm, tilt %.2f°.',
+                     index, np.round([*grip_board[:2], camera.up_sign * grip_board[2]], 2), tilt)
         candidates.append((float(error), grip_board, tilt))
     if not candidates:
         raise ValueError("Tag 4 pose is unreliable. Keep the whole tag sharp and visible.")
@@ -155,9 +176,12 @@ def locate_effector_from_tag_pose(camera, tag_corners):
     candidates.sort(key=lambda candidate: candidate[0])
     best_error, grip_board, tilt = candidates[0]
     for error, alternate, _ in candidates[1:]:
-        if (error - best_error <= cfg.GRIPPER_TAG_AMBIGUITY_PX
-                and math.dist(grip_board, alternate) > cfg.GRIPPER_TAG_AMBIGUITY_MM):
-            raise ValueError("Tag 4 orientation is ambiguous. Check the camera angle and tag size in the image.")
+        error_gap = error - best_error
+        separation = math.dist(grip_board, alternate)
+        if error_gap <= cfg.GRIPPER_TAG_AMBIGUITY_PX and separation > cfg.GRIPPER_TAG_AMBIGUITY_MM:
+            raise ValueError(f'Tag 4 orientation is ambiguous. Candidate errors differ by {error_gap:.3f} px '
+                             f'(ambiguity threshold {cfg.GRIPPER_TAG_AMBIGUITY_PX:.3f} px) and grip points differ '
+                             f'by {separation:.1f} mm (limit {cfg.GRIPPER_TAG_AMBIGUITY_MM:.1f} mm).')
 
     x, y, z = map(float, grip_board)
     height = camera.up_sign * z

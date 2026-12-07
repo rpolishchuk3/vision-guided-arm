@@ -1,6 +1,7 @@
 """Measure overhead grip XYZ or run one local XYZ visual-servo move."""
 
 import argparse
+import logging
 from pathlib import Path
 import sys
 
@@ -27,9 +28,12 @@ def main(argv=None):
     parser.add_argument('--z', type=float, help='arm-frame target height for --cell')
     parser.add_argument('--camera', type=int, default=vision_config.CAMERA_INDEX)
     parser.add_argument('--calibration', type=Path, required=True, help='overhead lens calibration .npz')
+    parser.add_argument('--debug', action='store_true', help='show per-frame diagnostics throughout a move')
     parser.add_argument('--port', default='/dev/ttyACM0')
     parser.add_argument('--no-wrist-compensation', action='store_true', help='hold S4 and S5 at their starting PWM')
     args = parser.parse_args(argv)
+    if args.measure or args.debug:
+        logging.basicConfig(level=logging.DEBUG, format='%(message)s')
     target = args.target
     if args.cell is not None:
         from vision.board import cell_center_arm
@@ -60,7 +64,7 @@ def main(argv=None):
         xyz = XYZServo(arm, tracker.measure, compensate=compensate).run(target)
         print(f'Finished within tolerance at XYZ [mm] {xyz}')
         return 0
-    except (ArmError, OSError, ValueError, cv2.error, EOFError, KeyError) as exc:
+    except (ArmError, OSError, ValueError, cv2.error, EOFError, KeyError, SystemExit) as exc:
         print(f'XYZ stopped. {exc}', file=sys.stderr)
         return 1
     except KeyboardInterrupt:

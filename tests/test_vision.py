@@ -121,6 +121,8 @@ def distance(a, b):
 class VisionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # Keep the rendered fixtures independent of the physical marker on the arm.
+        cls.enterClassContext(patch.object(cfg, "GRIPPER_TAG_MM", 18.0))
         cls.scene = Scene()
         frame = cls.scene.render()
         cls.board_tags = board_tags_only(detect_tags(create_detector(), frame))
@@ -471,18 +473,21 @@ class VisionTests(unittest.TestCase):
     def test_calibrated_overhead_recovers_grip_xyz_from_rendered_tags(self):
         from unittest.mock import Mock
 
-        frame = self.scene.render(gripper=(45.0, 95.0, 65.0 + cfg.TAG_TO_EFFECTOR_MM))
         lens = WristCalibration(self.scene.matrix, np.zeros(5), (WIDTH, HEIGHT))
-        source = Mock()
-        source.read.return_value = frame
-        with patch('vision.xyz_tracking.load_layout', return_value=self.layout):
-            meter = OverheadXYZ(source, lens)
-        measured = meter.measure()
-        np.testing.assert_allclose(measured, (*board_geometry.board_to_arm(45, 95), 65), atol=6)
-        source.read.return_value = self.scene.render(gripper=(45.0, 95.0, 65.0 + cfg.TAG_TO_EFFECTOR_MM),
-                                                     hidden_tags=(0,))
-        with self.assertRaisesRegex(ValueError, 'all four'):
-            meter.measure()
+        for marker_width, x, y in ((18.0, 45.0, 95.0), (36.0, 110.0, 140.0)):
+            with self.subTest(marker_width=marker_width), patch.object(cfg, 'GRIPPER_TAG_MM', marker_width):
+                grip_height = 65.0
+                gripper = (x, y, grip_height + cfg.TAG_TO_EFFECTOR_MM)
+                source = Mock()
+                source.read.return_value = self.scene.render(gripper=gripper)
+                with patch('vision.xyz_tracking.load_layout', return_value=self.layout):
+                    meter = OverheadXYZ(source, lens)
+                measured = meter.measure()
+                expected = (*board_geometry.board_to_arm(x, y), grip_height)
+                np.testing.assert_allclose(measured, expected, atol=6)
+                source.read.return_value = self.scene.render(gripper=gripper, hidden_tags=(0,))
+                with self.assertRaisesRegex(ValueError, 'all four'):
+                    meter.measure()
 
     def test_occluded_target_cannot_drive_an_overhead_move(self):
         occluded = ApproachObservation(None, (150, 2), 55)
@@ -544,8 +549,8 @@ class VisionTests(unittest.TestCase):
         far_left = board_geometry.cell_center_arm(0, 0)
         near_right = board_geometry.cell_center_arm(2, 2)
         self.assertEqual(center, cfg.BOARD_CENTER_ARM_MM)
-        self.assertEqual(far_left, (center[0] + cfg.CELL_MM, center[1] + cfg.CELL_MM))
-        self.assertEqual(near_right, (center[0] - cfg.CELL_MM, center[1] - cfg.CELL_MM))
+        np.testing.assert_allclose(far_left, (center[0] + cfg.CELL_MM, center[1] + cfg.CELL_MM), atol=1e-9, rtol=0)
+        np.testing.assert_allclose(near_right, (center[0] - cfg.CELL_MM, center[1] - cfg.CELL_MM), atol=1e-9, rtol=0)
 
         arm_x, arm_y = board_geometry.board_to_arm(37.0, 121.0)
         self.assertEqual(board_geometry.arm_to_board(arm_x, arm_y), (37.0, 121.0))

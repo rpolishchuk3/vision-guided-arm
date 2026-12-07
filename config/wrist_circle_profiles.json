@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "profiles": {
+    "0:640x480:Hover": {
+      "nominal": 62.5,
+      "confirmed_signature": "12b1e0a2d5c520a8b6312a2174350275e8bf698a416a697cd77fa4b60ddec505"
+    },
+    "0:640x480:Lower": {
+      "nominal": 77.5,
+      "confirmed_signature": "3931a08439a7c826765bcb4a4b77cad836c31ff480d2ce968a63588ab47509ee"
+    }
+  }
+}

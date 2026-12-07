@@ -26,6 +26,7 @@ from robot.kinematic_fit import (BoardPlacement, PoseMeasurement, average_sample
                                  predict_tag, rms_height, rms_xy, save_run, tag_center_pixel)
 from robot.kinematics import LINKS, ArmKinematics, forward_kinematics
 from robot.pick_place import PlanError, offline_kinematics, park_pwm, read_servo_config
+from vision.board import GRID_MM
 from vision.camera import CameraModel, project_board_point
 
 
@@ -52,8 +53,9 @@ def arm_point_to_board(placement, x, y):
 
     dx = x - placement.center_arm_mm[0]
     dy = y - placement.center_arm_mm[1]
-    board_x = 90.0 + dx * placement.x_in_arm[0] + dy * placement.x_in_arm[1]
-    board_y = 90.0 + dx * placement.y_in_arm[0] + dy * placement.y_in_arm[1]
+    center = GRID_MM / 2
+    board_x = center + dx * placement.x_in_arm[0] + dy * placement.x_in_arm[1]
+    board_y = center + dx * placement.y_in_arm[0] + dy * placement.y_in_arm[1]
     return board_x, board_y
 
 

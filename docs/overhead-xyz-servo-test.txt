@@ -28,11 +28,13 @@ calibrate the overhead camera.
 
 To set up the board layout, open the viewer, click the four outside
 corners of the printed grid in any order, and press s to save. All four
-board tags must be visible. The layout is saved in config/board_layout.json.
+board tags must be visible. Pass the same lens calibration used for XYZ
+so the grid and the detected tag corners are measured in the corrected
+image. The layout is saved in config/board_layout.json.
 If the board moved relative to the base, also verify BOARD_CENTER_ARM_MM,
 BOARD_X_IN_ARM, and BOARD_Y_IN_ARM in config/vision_config.py.
 
-    python3 -m vision.viewer --camera 0 --setup
+    python3 -m vision.viewer --camera 0 --setup --calibration overhead_camera.npz
 
 2. MEASURE THE GRIP POINT BEFORE MOVING
 
@@ -47,6 +49,14 @@ base, Y is left from the base's perspective, and positive Z is up from
 the table. If the printed board surface is above the table, enter its
 height in BOARD_SURFACE_Z_MM. Compare the reported grip height with a
 physical measurement before using it as a motion target.
+
+Measurement mode prints the detected and missing tag IDs, board and
+gripper reprojection errors, rejected-frame reasons, and the accepted
+sample spread. If it reports two plausible poses for tag 4, check
+whether the overhead camera can view the tag from farther off its
+normal while keeping all five tags in view. Repeat the stationary
+measurement after changing the view. If the jaw tips touch the board,
+measure the height of the actual contact point between the pads.
 
 Verify GRIPPER_TAG_MM using the black square of tag 4. Check
 TAG_GRIP_OFFSET_MM from the tag face to the point where the jaws grip the
