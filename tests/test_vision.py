@@ -136,6 +136,70 @@ class VisionTests(unittest.TestCase):
         self.assertEqual(sorted(self.board_tags), [0, 1, 2, 3])
         self.assertTrue(board_geometry.check_tag_sizes(self.layout))
 
+    def test_game_board_reads_fresh_x_and_o_in_their_cells(self):
+        from config.motion_config import HANDLE_TOP_MM
+        from vision.feeding import read_board
+
+        frame = self.scene.render()
+        for cell, kind in (((0, 0), 'X'), ((2, 2), 'O')):
+            x, y = board_geometry.cell_center_board(*cell)
+            u, v = map(round, self.scene.project([[x, y, -HANDLE_TOP_MM]])[0])
+            if kind == 'X':
+                cv2.line(frame, (u-16, v-16), (u+16, v+16), (0, 0, 255), 10)
+                cv2.line(frame, (u-16, v+16), (u+16, v-16), (0, 0, 255), 10)
+                cv2.circle(frame, (u, v), 8, (0, 140, 255), -1)
+            else:
+                cv2.circle(frame, (u, v), 20, (255, 0, 0), 8)
+        tracker = self.tracker_for(frame)
+        self.assertEqual(read_board(frame, tracker), ('X', '', '', '', '', '', '', '', 'O'))
+        cv2.circle(frame, (u, v), 20, (255, 0, 0), -1)
+        tracker.update(frame)
+        self.assertIsNone(read_board(frame, tracker))
+        incomplete = self.scene.render(hidden_tags=(2,))
+        tracker.update(incomplete)
+        self.assertIsNone(read_board(incomplete, tracker))
+
+    def test_muted_red_body_requires_four_arms_around_the_handle(self):
+        from config.motion_config import HANDLE_TOP_MM
+        from vision.feeding import read_board
+        from vision.pickup import colored_pieces
+
+        x, y = board_geometry.cell_center_board(1, 1)
+        u, v = map(round, self.scene.project([[x, y, -HANDLE_TOP_MM]])[0])
+        muted_red = (54, 59, 97)
+        for body in ('four arms', 'three arms', 'disk', 'bare handle'):
+            with self.subTest(body=body):
+                frame = self.scene.render()
+                if body in ('four arms', 'three arms'):
+                    endpoints = [(-22, -12), (12, -22), (22, 12), (-12, 22)]
+                    for dx, dy in endpoints[:4 if body == 'four arms' else 3]:
+                        cv2.line(frame, (u, v), (u+dx, v+dy), muted_red, 9)
+                elif body == 'disk':
+                    cv2.circle(frame, (u, v), 27, muted_red, -1)
+                cv2.circle(frame, (u, v), 9, (70, 130, 177), -1)
+                self.assertEqual(colored_pieces(frame), [])
+                expected = ('', '', '', '', 'X', '', '', '', '') if body == 'four arms' else None
+                self.assertEqual(read_board(frame, self.tracker_for(frame)), expected)
+
+    def test_game_ring_with_small_mask_holes_still_has_one_true_opening(self):
+        from vision.feeding import read_board
+
+        x, y = board_geometry.cell_center_board(0, 2)
+        u, v = map(round, self.scene.project([[x, y, 0]])[0])
+        for shape in ('ring with small gaps', 'disk with small gaps', 'two large holes'):
+            with self.subTest(shape=shape):
+                frame = self.scene.render()
+                paper = tuple(int(channel) for channel in frame[v, u])
+                cv2.circle(frame, (u, v), 25, (255, 0, 0), -1)
+                cv2.circle(frame, (u, v+20), 2, paper, -1)
+                if shape == 'ring with small gaps':
+                    cv2.circle(frame, (u, v), 13, paper, -1)
+                elif shape == 'two large holes':
+                    for offset in (-11, 11):
+                        cv2.circle(frame, (u+offset, v), 9, paper, -1)
+                expected = ('', '', 'O', '', '', '', '', '', '') if shape == 'ring with small gaps' else None
+                self.assertEqual(read_board(frame, self.tracker_for(frame)), expected)
+
     def test_cell_centres_land_on_the_true_pixels(self):
         tracker = self.tracker_for(self.scene.render())
         for row in range(3):
@@ -144,6 +208,27 @@ class VisionTests(unittest.TestCase):
                 found = board_geometry.board_to_pixel(tracker.homography, x, y)
                 true = self.scene.project([[x, y, 0.0]])[0]
                 self.assertLess(distance(found, true), 1.5)
+
+    def test_game_marks_match_every_teach_replay_cell(self):
+        from config.motion_config import HANDLE_TOP_MM
+        from robot.teach_replay import CELLS
+        from vision.feeding import read_board
+
+        for index, cell in enumerate(CELLS):
+            x, y = board_geometry.cell_center_board(*cell)
+            for mark in ('X', 'O'):
+                with self.subTest(cell=cell, mark=mark):
+                    frame = self.scene.render()
+                    z = -HANDLE_TOP_MM if mark == 'X' else 0
+                    u, v = map(round, self.scene.project([[x, y, z]])[0])
+                    if mark == 'X':
+                        cv2.line(frame, (u-16, v-16), (u+16, v+16), (0, 0, 255), 10)
+                        cv2.line(frame, (u-16, v+16), (u+16, v-16), (0, 0, 255), 10)
+                        cv2.circle(frame, (u, v), 8, (0, 140, 255), -1)
+                    else:
+                        cv2.circle(frame, (u, v), 18, (255, 0, 0), 7)
+                    self.assertEqual(read_board(frame, self.tracker_for(frame)),
+                                     tuple(mark if i == index else '' for i in range(9)))
 
     def test_camera_position_matches_the_scene(self):
         tracker = self.tracker_for(self.scene.render())

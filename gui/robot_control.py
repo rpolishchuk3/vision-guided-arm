@@ -1,5 +1,6 @@
-"""Main robot GUI with joint sliders, Cartesian control, and parking."""
+"""Physical game launcher and advanced robot controls."""
 
+import argparse
 from pathlib import Path
 import sys
 import tkinter as tk
@@ -9,6 +10,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from gui.cartesian_control import CartesianControl
+from gui.game_view import GameView
 from gui.joint_controls import JointControlApp
 from gui.teach_replay import TeachReplay
 from gui.wrist_servo import WristServo
@@ -40,6 +42,15 @@ class App(JointControlApp):
         self.park_button.pack(side='left')
         self.copy = ttk.Button(self.bottom, text='Copy current pose', command=self.copy_pose, state='disabled')
         self.copy.pack(side='right')
+        ttk.Button(self.bottom, text='Game View', command=self.open_game).pack(side='right', padx=8)
+
+    def open_game(self):
+        controller = self.teach_replay.game_controls
+        if controller.view is None:
+            controller.view = GameView(self, controller)
+        controller.view.window.deiconify()
+        controller.view.window.lift()
+        controller.view.refresh()
 
     @property
     def park_supported(self):
@@ -63,8 +74,17 @@ class App(JointControlApp):
         return wrist is not None and wrist.pick_lift.active
 
     @property
-    def manual_motion_locked(self):
+    def external_motion_locked(self):
         return self.motion_locked or self.pick_lift_active
+
+    @property
+    def game_locked(self):
+        teach = self.teach_replay
+        return teach is not None and (teach.game_controls.playing or teach.placement_pending)
+
+    @property
+    def manual_motion_locked(self):
+        return self.external_motion_locked or self.game_locked
 
     def on_disconnected(self):
         self.await_pose = False
@@ -77,10 +97,15 @@ class App(JointControlApp):
     def on_event(self, event):
         kind = event['type']
         teach = self.teach_replay
-        if self.teach_replay_active and kind == 'disconnected':
+        if teach is not None and kind == 'disconnected':
             teach.transport_lost(event['message'])
-        elif self.teach_replay_active and kind == 'hello':
+        elif teach is not None and kind == 'hello':
             teach.transport_lost('The controller restarted during Teach & Replay.')
+        elif self.game_locked and not self.teach_replay_active:
+            if kind == 'error':
+                teach.transport_lost(event['message'])
+            elif kind == 'state' and event['pulse'] is None:
+                teach.transport_lost(f'S{event["motor"]} PWM was disabled during the game.')
         if kind == 'connected' or (kind == 'state' and event['pulse'] is None):
             self.wrist.forget_s1_direction()
             if kind == 'state':
@@ -94,7 +119,7 @@ class App(JointControlApp):
             self.wrist.pick_lift.gripper_event(event)
 
     def send_joint(self, command, i, pulse=None, *, pick=False):
-        if self.pick_lift_active and not pick:
+        if self.game_locked or (self.pick_lift_active and not pick):
             return False
         if not self.motion_locked and (i == 1 or pulse is None):
             self.wrist.forget_s1_direction()
@@ -128,6 +153,9 @@ class App(JointControlApp):
         self.park_button.config(state='normal' if enabled and self.park_supported else 'disabled')
         self.copy.config(state='normal' if enabled else 'disabled')
         self.cartesian.refresh()
+        wrist_locked = self.game_locked or self.teach_replay_active or self.pick_lift_active
+        for widget in self.wrist.pick_controls:
+            widget.state(['disabled' if wrist_locked else '!disabled'])
         if self.teach_replay is not None:
             self.teach_replay.refresh()
 
@@ -203,7 +231,7 @@ class App(JointControlApp):
             self.status.set(message)
 
     def move_cartesian(self, start, target, *, wrist=False, pick=False):
-        if self.motion_locked or not self.sync_supported or (self.pick_lift_active and not pick):
+        if self.motion_locked or self.game_locked or not self.sync_supported or (self.pick_lift_active and not pick):
             return False
         self.clear_pending()
         self.await_pose = False
@@ -250,7 +278,8 @@ class App(JointControlApp):
     def control(self, *, hold):
         if not hold:
             self.wrist.forget_s1_direction()
-        if self.teach_replay_active:
+        teach = self.teach_replay
+        if teach is not None and (teach.active or teach.placement_pending or teach.game_controls.playing):
             self.teach_replay.stop('Stopped by operator.', hold=hold)
             return
         if self.pick_lift_active:
@@ -260,6 +289,9 @@ class App(JointControlApp):
         super().control(hold=hold)
 
     def close(self):
+        if self.teach_replay is not None:
+            self.teach_replay.stop('Application closed.')
+            self.teach_replay.game_controls.close_camera()
         if self.pick_lift_active:
             self.control(hold=True)
         else:
@@ -270,6 +302,13 @@ class App(JointControlApp):
         super().close()
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--advanced', action='store_true', help='Open the manual controls first.')
+    args = parser.parse_args()
     root = tk.Tk()
-    App(root)
+    app = App(root)
+    if not args.advanced:
+        root.withdraw()
+        root.protocol('WM_DELETE_WINDOW', root.withdraw)
+        app.open_game()
     root.mainloop()

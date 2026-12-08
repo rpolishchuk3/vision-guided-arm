@@ -240,7 +240,9 @@ Run the main app from the repository root:
 python -m gui.robot_control
 ```
 
-Robot Arm Control defaults to `/dev/ttyACM0` on Linux. Select a different port in **Serial port** if needed. Click **Connect**, then use the joint sliders in PWM or calibrated degrees. Enable each joint at a pulse close to its physical position. Use the [standalone calibration app](tools/servo-calibration/README.md) to edit measured points. Both apps use `config/joint_calibration.json`. Reconnect the main app after saving new points.
+The app opens **Physical Tic-Tac-Toe**. For camera setup, Observation Pose teaching, and a full demonstration, follow the [physical game guide](docs/teach-replay-game.md).
+
+Click **Advanced…** or launch with `--advanced` for **Robot Arm Control**. The Linux default port is `/dev/ttyACM0`. Select a different port in **Serial port** if needed. Click **Connect**, then use the joint sliders in PWM or calibrated degrees. Enable each joint at a pulse close to its physical position. Use the [standalone calibration app](tools/servo-calibration/README.md) to edit measured points. Both apps use `config/joint_calibration.json`. Reconnect the main app after saving new points.
 
 ### Park the arm
 
